@@ -20,6 +20,11 @@ on:
         required: true
         type: boolean
         default: false
+      skip_browser_verifications:
+        description: Skip browser gameplay verification for this manual deployment.
+        required: true
+        type: boolean
+        default: false
 
 concurrency:
   group: github-pages
@@ -54,8 +59,10 @@ jobs:
         env:
           BASE_PATH: ${{ steps.pages.outputs.base_path }}/
       - run: node scripts/verify-world-content.mjs --local
-      - run: node scripts/verify-pages.mjs
-      - run: node scripts/verify-world-pages.mjs
+      - if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_browser_verifications == false }}
+        run: node scripts/verify-pages.mjs
+      - if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_browser_verifications == false }}
+        run: node scripts/verify-world-pages.mjs
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
