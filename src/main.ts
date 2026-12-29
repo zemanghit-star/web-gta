@@ -7049,6 +7049,7 @@ async function boot() {
     // and must register the destination collision before releasing its hold.
     if(pendingScriptScene&&!scriptSceneLoaded(pendingScriptScene))terrainHold(true);
     paused = false; sound.setPlaying(!streamingPaused()); last = performance.now(); clock.reset(); input.clear(); hud.setMenu(false); hud.menuMessage(''); canvas.focus();
+    if(!touch&&document.pointerLockElement!==canvas)requestGamePointerLock();
     // A tap on the menu's button is the gesture a phone needs to go fullscreen.
     if (touch) { void goFullscreen().then(onUpright); void screenAwake?.hold(true); screenIdled=false; armBackButton(); if(!storageAsked){storageAsked=true;void keepStorage(deviceStorage,installedAtLaunch);} }
     // Terrain loading that gave up after failures in a row tries again from where the player stands.
@@ -7137,6 +7138,12 @@ async function boot() {
     lockLostAt = performance.now(); pause();
   };
   document.addEventListener('pointerlockchange', onLockChange);
+  const requestGamePointerLock=()=>{
+    try{void canvas.requestPointerLock()?.catch(()=>hud.message('Pointer lock unavailable. Drag to look.'));}
+    catch{hud.message('Pointer lock unavailable. Drag to look.');}
+  };
+  const onCanvasPointerDown=()=>{if(started&&!paused&&!touch&&document.pointerLockElement!==canvas)requestGamePointerLock();};
+  canvas.addEventListener('pointerdown',onCanvasPointerDown,{passive:true});
   const onContextLost = (event: Event) => {
     event.preventDefault();
     graphicsLost=true;
@@ -8231,7 +8238,7 @@ async function boot() {
         const refusal=sim.toggleCrouch();
         if(refusal&&!hud.messageShowing)hud.message(refusal,1800);
        }else if(sim.player.crouched&&!duck.rolling&&!duckable())sim.setCrouched(false);
-      if (input.consume('KeyL')) canvas.requestPointerLock()?.catch(() => hud.message('Pointer lock unavailable. Drag to look.'));
+      if (input.consume('KeyL')) requestGamePointerLock();
       // CTimer::SetTimeScale(0.3) while a unique stunt jump plays.
       const tSteps=performance.now(),populationBefore=frameProfile.population;
       // The scope uses the weapon-cycle buttons for zoom. Read them before resolving the aim view.
@@ -15454,7 +15461,7 @@ async function boot() {
     alive = false;gameplayData.abort();if(saveDialog.open)saveDialog.close(); cutscenes?.dispose();scriptText.dispose();stopFollowingTerrain(); saveProgress();window.removeEventListener('pagehide',onPageHide);window.removeEventListener('pageshow',onPageShow);for(const type of ['pointerdown','keydown','input','change','resize'] as const)window.removeEventListener(type,redrawHeld,{capture:true});canvas.removeEventListener('webglcontextrestored',redrawHeld);worldFx.dispose();breakManager.resetAll();breakPieces.dispose();weatherEffects.dispose();movingFog.dispose();birdsMesh.dispose();worldCoronas.dispose();lightPools.dispose();drops.dispose();moneyDrops.dispose();pickups.dispose();occupants.dispose();sirens.dispose();skids.dispose();wakes.dispose();wantedHud.dispose();weaponView.dispose();weapons.dispose();arsenal.dispose();traffic?.dispose(); police?.dispose(); emergency?.dispose(); driveby?.dispose(); pedestrians?.dispose(); if(fleet)fleet.dispose();else worldCar?.dispose();staticWorld?.dispose();follower?.stop();sceneChannel?.close(); importedScene?.dispose(); cancelAnimationFrame(frame); input.dispose(); sound.dispose(); render.dispose(); sim.dispose();
     window.removeEventListener('touchstart',onTouchStart,{capture:true});window.removeEventListener('touchmove',onTouchMove,{capture:true});for(const type of ['touchend','touchcancel'] as const)window.removeEventListener(type,onTouchEnd,{capture:true});for(const type of ['keydown','mousedown'] as const)window.removeEventListener(type,onKeyOrMouse,{capture:true});upright?.removeEventListener('change',onUpright);window.removeEventListener('popstate',onPopState);document.removeEventListener('fullscreenchange',onFullscreenChange);
     document.removeEventListener('visibilitychange', onVisibility); window.removeEventListener('blur', onBlur);
-    document.removeEventListener('pointerlockchange', onLockChange); canvas.removeEventListener('webglcontextlost', onContextLost); canvas.removeEventListener('webglcontextrestored', onContextRestored);
+    document.removeEventListener('pointerlockchange', onLockChange); canvas.removeEventListener('pointerdown',onCanvasPointerDown); canvas.removeEventListener('webglcontextlost', onContextLost); canvas.removeEventListener('webglcontextrestored', onContextRestored);
   };
 }
 boot().catch(error => {

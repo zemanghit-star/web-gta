@@ -269,6 +269,7 @@ export class Hud {
     this.menu.hidden = !open;
     this.worldCanvas.inert = open;
     this.element.classList.toggle('paused', open);
+    document.body.classList.toggle('gameplay-cursor-hidden', !open);
     if (!opening || this.menu.contains(document.activeElement)) return;
     const play = this.button('play');
     (play.hidden || play.disabled ? this.menuDialog : play).focus({ preventScroll: true });
