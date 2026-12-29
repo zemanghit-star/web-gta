@@ -1,6 +1,6 @@
 import type { DisplaySettings } from '../core/frameLimiter';
 import type { AudioSettings } from '../audio/settings';
-import {HUD_ITEM,healthBarHidden,armourBarHidden,hudMoney,healthBarWidth,barFill} from './nativeHudBars';
+import {HUD_ITEM,showBreathBar,healthBarHidden,armourBarHidden,hudMoney,healthBarWidth,armourBarWidth,barFill} from './nativeHudBars';
 import { NativeHudNames, type NativeHudNameFrame } from './nativeHudNames';
 import type { DrawnHudBigMessages } from './nativeHudBigMessages';
 import {elementSize} from './elementSize';
@@ -449,6 +449,7 @@ export class Hud {
   messageClock: () => number = () => performance.now();
   private bigQueue: {title:string;milliseconds:number}[] = [];
   private bigSubtitleUntil = 0;
+  get bigMessageShowing(){return !!(this.bigMessageUntil||this.bigSubtitleUntil);}
   /** CMessages::AddBigMessage (or AddBigMessageQ with `queued`, which waits for the one showing) in the middle style
    * stunt bonuses use; `subtitle` is the separate line below (AddBigMessageWithNumber's REWARD), kept `subtitleMs`. */
   bigMessage(title: string, subtitle = '', milliseconds = 5000, subtitleMs = milliseconds, queued = false) {
@@ -550,8 +551,12 @@ export class Hud {
     if (el.dataset.key === key) return;
     el.dataset.key = key; el.replaceChildren();
     const px = (x: number) => x / 640 * width, py = (y: number) => y / 448 * height, rgb = (c: readonly number[]) => `rgb(${c[0]},${c[1]},${c[2]})`;
-    const stretch = 2 * .52 * (width / 640) / (height / 448);
     for (const draw of draws) {
+      // The mobile results widget uses regular text. Scaling its width and
+      // height independently makes the amounts almost unreadable in portrait.
+      const stretch = draw.payout ? 1 : 2 * .52 * (width / 640) / (height / 448);
+      const size = draw.payout ? Math.min(16, px(27), py(16)) : py(16);
+      const inset = (py(16) - size) / 2;
       if (draw.box) {
         const box = document.createElement('div'); box.className = 'script-menu-box';
         Object.assign(box.style, { left: `${px(draw.box.x)}px`, top: `${py(draw.box.y)}px`, width: `${px(draw.box.width)}px`, height: `${py(draw.box.height)}px` });
@@ -571,7 +576,7 @@ export class Hud {
       for (const t of draw.texts) {
         const span = document.createElement('div'); span.className = 'script-menu-text'; span.textContent = t.text;
         const origin = t.align === 0 ? '50%' : t.align === 2 ? '100%' : '0';
-        Object.assign(span.style, { left: `${px(t.x)}px`, top: `${py(t.y)}px`, fontSize: `${16 * height / 448}px`, color: rgb(t.colour), transformOrigin: `${origin} 0` });
+        Object.assign(span.style, { left: `${px(t.x)}px`, top: `${py(t.y) + inset}px`, fontSize: `${size}px`, color: rgb(t.colour), transformOrigin: `${origin} 0` });
         el.append(span);
         const natural = span.offsetWidth * stretch, fit = t.fit === undefined ? Infinity : px(t.fit);
         // CFont's x scale steps down by 0.05 until the row fits its column.
@@ -617,11 +622,12 @@ export class Hud {
    * CHud's big message, or the prompt line the text commands write. */
   get messageShowing(){return !!this.photoUntil||!!this.messageText||!this.element.querySelector<HTMLElement>('.big-message')!.hidden;}
   /** Last values written to the DOM, so a frame that changes nothing writes nothing. */
+  private lastBreathDraw=0;
   private written=new Map<string,string>();
   private put(key:string,value:string,write:(value:string)=>void){if(this.written.get(key)!==value){this.written.set(key,value);write(value);}}
   private els?:{help:HTMLElement;stat:HTMLElement;health:HTMLElement;healthFill:HTMLElement;armour:HTMLElement;armourFill:HTMLElement;breath:HTMLElement;breathFill:HTMLElement};
-  update(sim: Simulation, bars:{maxHealth:number;maxArmour:number;flashOff:number;frame:number}) {
-    const {flashOff,frame}=bars;
+  update(sim: Simulation, bars:{mobile:boolean;maxHealth:number;healthStat:number;maxArmour:number;flashOff:number;flashArmour:boolean;gameTimeMs:number;submerged:boolean}) {
+    const {flashOff,gameTimeMs}=bars;
     const q=(selector:string)=>this.element.querySelector<HTMLElement>(selector)!;
     const e=this.els??=(()=>{const health=q('.health-bar'),armour=q('.armour-bar'),breath=q('.breath-bar');
       return {help:q('.help-box'),stat:q('.stat-update'),health,healthFill:health.querySelector<HTMLElement>('i')!,armour,armourFill:armour.querySelector<HTMLElement>('i')!,breath,breathFill:breath.querySelector<HTMLElement>('i')!};})();
@@ -634,31 +640,31 @@ export class Hud {
     this.helpDrawn=!!this.helpUntil||!!this.statUpdateUntil;
     if(this.bigMessageUntil||this.bigSubtitleUntil)this.updateBigMessage(now);
     if(this.whiteMiddleUntil&&now>this.whiteMiddleUntil)this.whiteMiddleMessage('');
-    // CHud::RenderHealthBar: under 10 health the bar blinks with bit 3 of CTimer::m_FrameCounter, which counts the
-    // game's 30 fps frames (and stops while paused).
-    this.put('health.now',String(Math.ceil(sim.player.health)),v=>e.health.setAttribute('aria-valuenow',v));
+    this.put('health.now',String(Math.min(bars.maxHealth,Math.ceil(sim.player.health))),v=>e.health.setAttribute('aria-valuenow',v));
     this.put('health.max',String(Math.ceil(bars.maxHealth)),v=>e.health.setAttribute('aria-valuemax',v));
-    this.put('health.width',`${healthBarWidth(bars.maxHealth)*78}px`,v=>{e.health.style.width=v;});
+    this.put('health.width',`${healthBarWidth(bars.healthStat)}px`,v=>{e.health.style.width=v;});
     this.put('health.fill',`${barFill(sim.player.health,bars.maxHealth)}%`,v=>{e.healthFill.style.width=v;});
     // Hide the whole bar without reflowing its neighbours or removing the accessible value.
-    this.put('health.blink',flashOff===HUD_ITEM.health||healthBarHidden(sim.player.health,frame)?'0':'',v=>{e.health.style.opacity=v;});
+    this.put('health.blink',flashOff===HUD_ITEM.health||healthBarHidden(sim.player.health,gameTimeMs)?'0':'',v=>{e.health.style.opacity=v;});
     this.put('armour.blink',flashOff===HUD_ITEM.armour?'0':'',v=>{e.armour.style.opacity=v;});
     this.put('breath.blink',flashOff===HUD_ITEM.breath?'0':'',v=>{e.breath.style.opacity=v;});
-    // CHud::RenderArmorBar shows armour only above 1.
-    this.put('armour.hidden',String(armourBarHidden(sim.player.armour)),v=>{e.armour.hidden=v==='true';});
+    this.put('armour.hidden',String(armourBarHidden(sim.player.armour,bars.flashArmour)),v=>{e.armour.hidden=v==='true';});
     this.put('armour.now',String(Math.ceil(sim.player.armour)),v=>e.armour.setAttribute('aria-valuenow',v));
     this.put('armour.max',String(Math.ceil(bars.maxArmour)),v=>e.armour.setAttribute('aria-valuemax',v));
+    this.put('armour.width',`${armourBarWidth(bars.maxArmour)}px`,v=>{e.armour.style.width=v;});
     this.put('armour.fill',`${barFill(sim.player.armour,bars.maxArmour)}%`,v=>{e.armourFill.style.width=v;});
-    // CHud::RenderBreathBar: light blue, the armour bar's width, breath over lung capacity. Its caller is unreversed; the bar
-    // shows while CJ is under the water or short of air.
-    const capacity=sim.playerLungCapacity(),under=sim.player.swimming&&(sim.player.swimState===3||sim.player.swimState===4);
-    this.put('breath.hidden',String(!under&&sim.player.breath>=capacity),v=>{e.breath.hidden=v==='true';});
+    // CWidgetPlayerInfo::Draw calls RenderBreathBar for the entire swim
+    // task, even at the surface with full lungs (0x350948–978).
+    const capacity=sim.playerLungCapacity();
+    const showAir=showBreathBar(sim.player.swimming||bars.submerged,sim.player.breath,capacity,gameTimeMs,this.lastBreathDraw);
+    if(showAir)this.lastBreathDraw=gameTimeMs;
+    this.put('breath.hidden',String(!showAir),v=>{e.breath.hidden=v==='true';});
     this.put('breath.now',String(Math.ceil(sim.player.breath)),v=>e.breath.setAttribute('aria-valuenow',v));
     this.put('breath.max',String(Math.ceil(capacity)),v=>e.breath.setAttribute('aria-valuemax',v));
     this.put('breath.fill',`${barFill(sim.player.breath,capacity)}%`,v=>{e.breathFill.style.width=v;});
     const minutes = Math.floor(sim.timeMinutes);
     this.put('clock',`${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`,v=>{this.clock.textContent=v;});
-    const money=hudMoney(sim.money);
+    const money=hudMoney(bars.mobile?sim.displayMoney:sim.money,bars.mobile);
     this.put('money',money.text,v=>{this.money.textContent=v;});this.put('money.negative',String(money.negative),v=>this.money.classList.toggle('negative',v==='true'));
   }
 }

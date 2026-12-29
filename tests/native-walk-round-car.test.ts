@@ -113,3 +113,45 @@ test('object anticipation clips the intended leg against the rotated, padded box
  expect(crossesObject(from,{x:-.49,z:2.3},box)).toBe(true);
  expect(crossesObject({x:-4,z:2.36},{x:4,z:2.36},box)).toBe(false);
 });
+
+test('an ambulance passenger clears the rear corner before turning to either back door',()=>{
+ const van={center:{x:-.006,z:.362},forward:{x:0,z:-1},halfLength:3.642,halfWidth:1.357};
+ for(const side of [-1,1]){
+  const door={x:side*.445,z:4.371};
+  const route=stepCarDoorRoute({x:5.4,z:0},door,van)!;
+  expect(route.points).toHaveLength(1);
+  // The centre line now clears the bumper but a capsule would clip its edge.
+  expect(stepCarDoorRoute({x:2.487,z:3.841},door,van,route)).toBe(route);
+  // A clear line for the whole body permits a shortcut before the waypoint.
+  expect(stepCarDoorRoute({x:2.9,z:4.5},door,van,route)).toBeUndefined();
+ }
+});
+
+test('a front passenger keeps the corner until clear and drops it if the vehicle moves away',()=>{
+ const van={center:{x:-.006,z:.362},forward:{x:0,z:-1},halfLength:3.642,halfWidth:1.357};
+ const door={x:1.95,z:-.466},from={x:1.45,z:4.1};
+ const route=stepCarDoorRoute({x:-3.18,z:7.67},door,van)!;
+ expect(stepCarDoorRoute(from,door,van,route)).toBe(route);
+ expect(stepCarDoorRoute({x:2,z:3.8},door,van,route)).toBeUndefined();
+ expect(stepCarDoorRoute(from,{...door,x:.95},{...van,center:{...van.center,x:-1.006}},route)).toBeUndefined();
+});
+
+test('a Ranger passenger approaching along the body stays outside the capsule margin',()=>{
+ const ranger={center:{x:0,z:-.128},forward:{x:0,z:-1},halfLength:2.954,halfWidth:1.461};
+ const door={x:1.72,z:.574};
+ const route=stepCarDoorRoute({x:1.9,z:2.2},door,ranger)!;
+ expect(route.points[route.at].x).toBeCloseTo(1.786);
+ expect(route.points[route.at].z).toBeCloseTo(door.z);
+ expect(route.door).toEqual(door);
+ expect(stepCarDoorRoute({x:3,z:door.z},door,ranger)).toBeUndefined();
+ expect(stepCarDoorRoute({x:1.786,z:1},door,ranger,route)).toBeUndefined();
+});
+
+test('an Enforcer back door inside the capsule margin still routes past the bumper',()=>{
+ const enforcer={center:{x:.006,z:.275},forward:{x:0,z:-1},halfLength:3.822,halfWidth:1.314};
+ const door={x:-.307,z:4.41};
+ const route=stepCarDoorRoute({x:3.818,z:3.818},door,enforcer)!;
+ expect(route.points[route.at].x).toBeCloseTo(2.07);
+ expect(route.points[route.at].z).toBeCloseTo(4.847);
+ expect(stepCarDoorRoute({x:door.x,z:5.9},door,enforcer)).toBeUndefined();
+});

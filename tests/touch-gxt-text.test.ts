@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {afterEach,expect,test} from 'vitest';
-import {NativeText,gxtHudText,gxtKeyHash,readGxt,setControlNaming,setTouchText,useTouchControlNames} from '../src/assets/gxt';
+import {NativeText,controlsNamedIn,gxtHudText,gxtKeyHash,readGxt,setControlNaming,setTouchText,useTouchControlNames} from '../src/assets/gxt';
 import {TOUCH_GXT_TEXT} from '../src/assets/touchGxtText';
 afterEach(()=>{useTouchControlNames(false);setControlNaming({pad:undefined,keys:false});setTouchText(undefined);});
 const pc=readGxt(readFileSync('public/play/world/files/text/american.gxt'));
@@ -57,6 +57,32 @@ test('forklift help names the Lift drag on touch and keeps the physical keys on 
  expect(gxtHudText(text.get('RY2_68'))).toMatch(/LIFT down to raise.*up to lower/);
  setControlNaming({keys:true});
  expect(gxtHudText(text.get('RY2_68'))).toMatch(/NUM 2.*NUM 8/);
+});
+
+test('Customs Fast Track teaches the camera switch in its touch movement hint',()=>{
+ const text=new NativeText(pc),hint=()=>gxtHudText(text.get('ST4_H05'));
+ text.loadMissionText('STEAL4');setTouchText(TOUCH_GXT_TEXT);
+ const keyboard=hint();
+ useTouchControlNames(true);
+ expect(hint()).toContain('Move the stick');
+ expect(hint()).toContain('Tap CAMERA');
+ expect(controlsNamedIn(hint())).toEqual(['CAMERA_CHANGE_VIEW_ALL_SITUATIONS']);
+ setControlNaming({keys:true});expect(hint()).toBe(keyboard);
+ setControlNaming({keys:false,pad:'playstation'});expect(hint()).toBe(keyboard);
+});
+
+test('the crane exit hints use the same cross as Back while still requesting the Enter action',()=>{
+ const text=new NativeText(pc),hint=(key:string)=>gxtHudText(text.get(key));
+ text.loadMissionText('STEAL4');setTouchText(TOUCH_GXT_TEXT);useTouchControlNames(true);
+ expect(hint('CR_2')).toContain('Tap ENTER');
+ setControlNaming({crane:true});
+ for(const key of ['CR_3','ST4_H09']){
+  expect(hint(key)).toContain('Tap BACK to exit the crane.');
+  expect(controlsNamedIn(hint(key))).toEqual(['VEHICLE_ENTER_EXIT']);
+ }
+ setControlNaming({keys:true});expect(hint('ST4_H09')).toContain('Press F');
+ setControlNaming({keys:false,pad:'playstation'});expect(hint('ST4_H09')).toContain('TRIANGLE');
+ setControlNaming({pad:undefined,crane:false});expect(hint('CR_2')).toContain('Tap ENTER');
 });
 
 test('the same action names Enter on foot, Exit in a vehicle and Back inside a menu',()=>{
@@ -320,17 +346,31 @@ test('the casino rooftop offers the parachute gesture for touch and the Fire con
  setControlNaming({keys:false,pad:'xbox'});expect(hint()).toBe(keyboard);
 });
 
-test('Burn and Lap instructions and lap numbers match the touch course',()=>{
+test('Driving School keeps the mobile course counts with a keyboard or controller connected',()=>{
  const text=new NativeText(pc);
  text.loadMissionText('DS');
- const read=()=>[text.get('DS1_29'),text.get('DS1_73')];
+ const read=()=>[text.get('MEC_D2'),text.get('DS1_29'),text.get('DS1_73')];
  const desktop=read();
- expect(desktop[0]).toContain('5 laps');
- expect(desktop[1]).toBe('Lap ~1~ of 5');
+ expect(desktop[0]).toContain('12 tests');
+ expect(desktop[1]).toContain('5 laps');
+ expect(desktop[2]).toBe('Lap ~1~ of 5');
+ const mobile=[desktop[0].replace('12','11'),desktop[1].replace('5','3'),desktop[2].replace('5','3')];
  setTouchText(TOUCH_GXT_TEXT);useTouchControlNames(true);
- expect(read()).toEqual(desktop.map(s=>s.replace('5','3')));
- setControlNaming({keys:true});
- expect(read()).toEqual(desktop);
+ expect(read()).toEqual(mobile);
+ setControlNaming({keys:true});expect(read()).toEqual(mobile);
+ setControlNaming({keys:false,pad:'xbox'});expect(read()).toEqual(mobile);
+ useTouchControlNames(false);expect(read()).toEqual(desktop);
+});
+
+test('the 360 uses the touch handbrake and retains both pedals on keyboard and controller',()=>{
+ const text=new NativeText(pc);
+ text.loadMissionText('DS');setTouchText(TOUCH_GXT_TEXT);
+ const keyboard=text.get('DS1_88');
+ expect(keyboard).toContain('~k~~VEHICLE_ACCELERATE~ and ~k~~VEHICLE_BRAKE~');
+ useTouchControlNames(true);
+ expect(gxtHudText(text.get('DS1_88'))).toContain('Hold H-BRAKE and steer left or right');
+ setControlNaming({keys:true});expect(text.get('DS1_88')).toBe(keyboard);
+ setControlNaming({keys:false,pad:'xbox'});expect(text.get('DS1_88')).toBe(keyboard);
 });
 
 test('Alley Oop only advertises pitch with the two-axis stick',()=>{
@@ -348,4 +388,32 @@ test('Alley Oop only advertises pitch with the two-axis stick',()=>{
  }
  setControlNaming({keys:true});expect(text.get('DS1_33')).toBe(original);
  setControlNaming({keys:false,pad:'xbox'});expect(text.get('DS1_33')).toBe(original);
+});
+
+test('the Stinger hint names the release widget and keeps physical fire controls',()=>{
+ const text=new NativeText(pc),help=()=>gxtHudText(text.get('STE5_03'));
+ text.loadMissionText('STEAL5');setTouchText(TOUCH_GXT_TEXT);useTouchControlNames(true);
+ setControlNaming({vehicle:true});expect(help()).toContain('Tap STINGER');
+ setControlNaming({keys:true});expect(help()).toContain('LEFT MOUSE');
+ setControlNaming({keys:false,pad:'xbox'});expect(help()).toContain('B');
+});
+
+test('cardio controls explain the circle and quit widget only on touch',()=>{
+ const text=new NativeText(pc);setTouchText(TOUCH_GXT_TEXT);useTouchControlNames(true);
+ expect(text.get('GYM1_40')).toContain('in circles');
+ expect(text.get('GYM1_42')).toContain('either direction');
+ for(const key of ['GYM1_41','GYM1_43'])expect(text.get(key)).toContain('X to quit');
+ setControlNaming({keys:true});expect(text.get('GYM1_40')).toContain('~k~~PED_SPRINT~');
+ setControlNaming({keys:false,pad:'playstation'});expect(text.get('GYM1_42')).toContain('~k~~PED_SPRINT~');
+});
+
+test('POOL2 offers the quit icon for touch placement and aiming while physical controls still hold',()=>{
+ const text=new NativeText(pc);text.loadMissionText('POOL');setTouchText(TOUCH_GXT_TEXT);
+ for(const key of ['PL_H3','PL_H6']){
+  useTouchControlNames(true);setControlNaming({keys:false,pad:undefined});
+  expect(text.get(key)).toContain('X to quit');
+  expect(text.get('PL_H4')).not.toContain('X to quit');
+  setControlNaming({keys:true});expect(text.get(key)).toMatch(/Hold to quit/i);
+  setControlNaming({keys:false,pad:'playstation'});expect(text.get(key)).toMatch(/Hold to quit/i);
+ }
 });

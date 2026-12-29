@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {expect,test,vi} from 'vitest';
+import {setDriverFreebie,removeDriverFreebie,type FreebieVehicle} from '../src/vehicle/nativeFreebies';
 import {ScmRuntime} from '../src/engine/ScmRuntime';
 import {ScmVehiclePool,type ScmVehiclePoolHost} from '../src/simulation/ScmVehiclePool';
 import {captureVehicles,checkpointVehicleSlots,prepareVehicles} from '../src/simulation/campaignVehicles';
@@ -70,6 +71,41 @@ test('the player vehicle restores its stereo flag without importing garage-only 
  expect(mods).toEqual([]);
  await b.pool.whenSettled(row.handle);
  expect(mods).toEqual([[row.handle,1086]]);
+});
+
+test('campaign vehicles keep partial proofs and explicit cleared Rhino defaults across save and resave',async()=>{
+ const cleared={bullet:false,fire:false,explosion:false,collision:false,melee:false};
+ const custom={...cleared,fire:true,collision:true};
+ const a=fixture(async model=>({modelId:model,proofs:{...custom}}));
+ a.runtime.world!.vehicleHasDriver=()=>false;
+ a.runtime.world!.vehiclePassengerCount=()=>0;
+ const parked=a.pool.create(596,position),patrol=await a.pool.whenSettled(parked) as {proofs:typeof custom};
+ const tank={modelId:432,proofs:{...cleared}};
+ const saved=captureVehicles(a.runtime,a.pool,{entity:tank});
+ patrol.proofs.fire=false;tank.proofs.explosion=true;
+ expect(saved.rows.map(row=>row.proofs)).toEqual([custom,cleared]);
+ const b=fixture(async model=>({modelId:model,proofs:{...cleared,bullet:true,explosion:true}}));
+ b.runtime.world!.vehicleHasDriver=()=>false;
+ b.runtime.world!.vehiclePassengerCount=()=>0;
+ b.runtime.world!.setVehicleProofs=(id,proofs)=>{(b.pool.entity(id) as {proofs:typeof custom}).proofs=proofs;};
+ prepareVehicles(b.runtime,b.pool,JSON.parse(JSON.stringify(saved)),true)();
+ await Promise.all(saved.rows.map(r=>b.pool.whenSettled(r.handle)));
+ const again=captureVehicles(b.runtime,b.pool,{entity:b.pool.entity(saved.driver!)});
+ expect(again.rows.map(row=>row.proofs)).toEqual([custom,cleared]);
+});
+
+test('campaign proofs reject malformed flags and leave older saves at constructor defaults',async()=>{
+ const a=fixture(),saved=captureVehicles(a.runtime,a.pool,{entity:{modelId:432}});
+ const row=saved.rows[0];
+ expect(row).not.toHaveProperty('proofs');
+ for(const proofs of [null,false,{},[],{bullet:true,fire:false,explosion:false,collision:0,melee:false}]){
+  const bad={...saved,rows:[{...row,proofs}]} as unknown as typeof saved;
+  expect(()=>prepareVehicles(a.runtime,a.pool,bad,true)).toThrow('Invalid campaign vehicle table');
+ }
+ const set=vi.fn();a.runtime.world!.setVehicleProofs=set;
+ prepareVehicles(a.runtime,a.pool,saved,true)();
+ await a.pool.whenSettled(row.handle);
+ expect(set).not.toHaveBeenCalled();
 });
 
 test('timing out a saved driver revokes creation before a late model can clear space around CJ',async()=>{
@@ -223,4 +259,135 @@ test('invalid rail payloads, unsupported models and non-driver trains are refuse
    .map(fields=>({...row.train,...fields}))].map(train=>({...data,rows:[{...row,train}]}))];
  for(const bad of invalid)expect(()=>prepareVehicles(runtime,pool,bad as typeof data,true)).toThrow('Invalid campaign vehicle table');
  expect(pool.nextHandle).toBe(1024);
+});
+
+const bonusCar=(modelId:number):FreebieVehicle=>({modelId,freebies:true});
+async function restoreCar(data:ReturnType<typeof captureVehicles>){
+ const b=fixture(async model=>bonusCar(Number(model)));
+ prepareVehicles(b.runtime,b.pool,JSON.parse(JSON.stringify(data)),true)();
+ return await b.pool.whenSettled(data.rows[0].handle) as FreebieVehicle;
+}
+
+test.each([416,420,438,427,588])('restoring driver model %i cannot repeat its entry reward, including in older saves',async model=>{
+ const a=fixture(),entity=bonusCar(model);
+ expect(setDriverFreebie(entity)).toBeDefined();
+ const saved=captureVehicles(a.runtime,a.pool,{entity});
+ const car=await restoreCar(saved);
+ expect(setDriverFreebie(car)).toBeUndefined();
+ expect(setDriverFreebie(car)).toBeUndefined();
+ delete saved.rows[0].freebies;
+ const legacy=await restoreCar(saved);
+ expect(setDriverFreebie(legacy)).toBeUndefined();
+});
+
+test.each([457,596])('model %i keeps a pending exit reward through remount but cannot regenerate a used one',async model=>{
+ const a=fixture(),entity=bonusCar(model);
+ setDriverFreebie(entity);
+ const saved=captureVehicles(a.runtime,a.pool,{entity});
+ const pending=await restoreCar(saved);
+ expect(setDriverFreebie(pending)).toBeUndefined();
+ expect(removeDriverFreebie(pending)).toEqual(model===457?{weapon:2,ammo:1}:{weapon:25,ammo:5});
+ setDriverFreebie(pending);
+ const used=await restoreCar(captureVehicles(a.runtime,a.pool,{entity:pending}));
+ setDriverFreebie(used);
+ expect(removeDriverFreebie(used)).toBeUndefined();
+ // Legacy slots lack both flags. Keep the first exit reward available once.
+ delete saved.rows[0].freebies;
+ delete saved.rows[0].pendingClub;
+ const legacy=await restoreCar(saved);
+ setDriverFreebie(legacy);
+ expect(removeDriverFreebie(legacy)).toBeDefined();
+ expect(removeDriverFreebie(legacy)).toBeUndefined();
+});
+
+test('an unattended ambulance retains either a spent or unused bonus and rejects malformed flags',async()=>{
+ const a=fixture(async model=>bonusCar(Number(model)));
+ a.runtime.world!.vehicleHasDriver=()=>false;
+ a.runtime.world!.vehiclePassengerCount=()=>0;
+ const handle=a.pool.create(416,position),entity=await a.pool.whenSettled(handle) as FreebieVehicle;
+ const unused=captureVehicles(a.runtime,a.pool);
+ expect(unused.driver).toBeUndefined();
+ expect(setDriverFreebie(await restoreCar(unused))).toEqual({kind:'health',amount:20});
+ setDriverFreebie(entity);
+ const used=captureVehicles(a.runtime,a.pool);
+ expect(setDriverFreebie(await restoreCar(used))).toBeUndefined();
+ for(const invalid of [{freebies:0},{pendingClub:true},{pendingClub:1}]){
+  const saved={...used,rows:[{...used.rows[0],...invalid}]} as unknown as typeof used;
+  const b=fixture();
+  expect(()=>prepareVehicles(b.runtime,b.pool,saved,true)).toThrow('Invalid campaign vehicle table');
+ }
+});
+
+test('aircraft and boats retain scripted paint and independent damage restrictions on resume',async()=>{
+ const a=fixture(async model=>({modelId:model,onlyDamagedByPlayer:true,canBeDamaged:true}));
+ a.runtime.world!.vehicleHasDriver=()=>false;
+ a.runtime.world!.vehiclePassengerCount=()=>0;
+ const air=a.pool.create(487,position);
+ await a.pool.whenSettled(air);
+ const sea=a.pool.nextHandle;
+ const saved=captureVehicles(a.runtime,a.pool,{entity:{modelId:473,onlyDamagedByPlayer:false,canBeDamaged:false},slot:27});
+ expect(saved).toMatchObject({driver:sea,rows:[{handle:air,model:487,onlyDamagedByPlayer:true},{handle:sea,model:473,canBeDamaged:false}]});
+ expect(saved.rows[0]).not.toHaveProperty('canBeDamaged');
+ expect(saved.rows[1]).not.toHaveProperty('onlyDamagedByPlayer');
+ const b=fixture(),w=b.runtime.world!;
+ const only=w.setVehicleOnlyDamagedByPlayer=vi.fn(),can=w.setVehicleCanBeDamaged=vi.fn();
+ const paint=w.changeVehicleColour=vi.fn(),extra=w.setExtraCarColours=vi.fn();
+ for(const invalid of [{onlyDamagedByPlayer:1},{canBeDamaged:0}]){
+  const data={...saved,rows:[{...saved.rows[0],...invalid},saved.rows[1]]} as unknown as typeof saved;
+  expect(()=>prepareVehicles(b.runtime,b.pool,data,true)).toThrow('Invalid campaign vehicle table');
+ }
+ prepareVehicles(b.runtime,b.pool,JSON.parse(JSON.stringify(saved)),true)();
+ expect(only).not.toHaveBeenCalled();
+ expect(can).not.toHaveBeenCalled();
+ await Promise.all([air,sea].map(h=>b.pool.whenSettled(h)));
+ expect(only.mock.calls).toEqual([[air,true]]);
+ expect(can.mock.calls).toEqual([[sea,false]]);
+ for(const handle of [air,sea]){
+  expect(paint).toHaveBeenCalledWith(handle,colours.primary,colours.secondary);
+  expect(extra).toHaveBeenCalledWith(handle,colours.tertiary,colours.quaternary);
+ }
+});
+
+test('campaign restores strong vehicles and unburstable tyres independently of collision proofs',async()=>{
+ const a=fixture(async model=>({modelId:model,takeLessDamage:true,tyresDontBurst:false}));
+ a.runtime.world!.vehicleHasDriver=()=>false;
+ a.runtime.world!.vehiclePassengerCount=()=>0;
+ const parked=a.pool.create(468,position);
+ await a.pool.whenSettled(parked);
+ const driver=a.pool.nextHandle;
+ const saved=captureVehicles(a.runtime,a.pool,{entity:{modelId:560,tyresDontBurst:true,takeLessDamage:false,heavy:true}});
+ expect(saved.rows).toMatchObject([{handle:parked,takeLessDamage:true},{handle:driver,tyresDontBurst:true,heavy:true}]);
+ expect(saved.rows[0]).not.toHaveProperty('tyresDontBurst');
+ expect(saved.rows[1]).not.toHaveProperty('takeLessDamage');
+ const b=fixture(),w=b.runtime.world!;
+ const heavy=w.setVehicleHeavy=vi.fn();
+ const strong=w.setVehicleStrong=vi.fn(),burst=w.setVehicleCanBurstTyres=vi.fn();
+ for(const invalid of [{takeLessDamage:1},{tyresDontBurst:'false'},{heavy:1}]){
+  const data={...saved,rows:[{...saved.rows[0],...invalid},saved.rows[1]]} as unknown as typeof saved;
+  expect(()=>prepareVehicles(b.runtime,b.pool,data,true)).toThrow('Invalid campaign vehicle table');
+ }
+ prepareVehicles(b.runtime,b.pool,JSON.parse(JSON.stringify(saved)),true)();
+ expect(strong).not.toHaveBeenCalled();
+ expect(burst).not.toHaveBeenCalled();
+ await Promise.all([parked,driver].map(h=>b.pool.whenSettled(h)));
+ expect(heavy.mock.calls).toEqual([[driver,true]]);
+ expect(strong.mock.calls).toEqual([[parked,true]]);
+ expect(burst.mock.calls).toEqual([[driver,false]]);
+});
+
+test('a heavy chassis can be wet at stock buoyancy after a dry frame',async()=>{
+ const a=fixture();
+ const saved=captureVehicles(a.runtime,a.pool,{entity:{modelId:406,heavy:true,saveWater:()=>({touching:true,scale:1})}});
+ expect(saved.rows[0]).toMatchObject({heavy:true,water:{touching:true,scale:1}});
+ const seen:unknown[]=[],b=fixture(async()=>({modelId:406,restoreWater:(value:unknown)=>seen.push(value)}));
+ b.runtime.world!.setVehicleHeavy=(_,value)=>seen.push(value);
+ const invalid=[null,{touching:1,scale:1},{touching:true,scale:0},{touching:true,scale:Infinity},
+  {touching:true,scale:2.01},{touching:false,scale:1.5}];
+ for(const water of invalid){
+  const next={...saved,rows:[{...saved.rows[0],water}]} as unknown as typeof saved;
+  expect(()=>prepareVehicles(b.runtime,b.pool,next,true)).toThrow('Invalid campaign vehicle table');
+ }
+ prepareVehicles(b.runtime,b.pool,JSON.parse(JSON.stringify(saved)),true)();
+ await b.pool.whenSettled(saved.rows[0].handle);
+ expect(seen).toEqual([true,{touching:true,scale:1}]);
 });

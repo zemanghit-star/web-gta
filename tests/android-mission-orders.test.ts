@@ -1,4 +1,6 @@
 import {readFileSync} from 'node:fs';
+import {WeaponInventory} from '../src/weapons/Inventory';
+import {readWeaponData} from '../src/weapons/weaponData';
 import {expect,test,vi} from 'vitest';
 import {decodeScmInstruction,decodeScmInstructions,readScmHeader} from '../src/assets/scm';
 import {ScmRuntime} from '../src/engine/ScmRuntime';
@@ -41,11 +43,12 @@ function fixture(id:number,host:Partial<ScmWorldCommands>={},touch=false){
 }
 
 test.each([false,true])('scripted scenes poll Skip on touch and Cross on desktop (touch %s)',touch=>{
- for(const [id,count] of [[50,2],[54,2],[59,6],[61,8],[74,1],[84,1],[85,22],[86,4],[95,19],[96,5],[97,3],[101,36],[104,7],[107,6]]){
+ for(const [id,count] of [[50,2],[54,2],[59,6],[61,8],[67,1],[69,6],[74,1],[84,1],[85,22],[86,4],[95,19],[96,5],[97,3],[101,36],[104,7],[107,6]]){
   const {start,end}=header.missions[id];
   const sites=decodeScmInstructions(file,start,end).filter(i=>i.opcode===0xe1&&i.parameters[1].value===16)
    .map(i=>i.offset-start).filter(at=>{
     if(id===61)return at!==8834; // Both paths jump to the same instruction.
+    if(id===69)return at!==5071; // Android bypasses the crane shortcut.
     if(id===84)return at===3381; // Later polls are driving controls.
     if(id===86)return ![3539,3681,3758,3835].includes(at); // Cross release loops.
     if(id===101)return at<26068||at>26796; // Android keeps Cross for these four checks.
@@ -76,6 +79,85 @@ test.each([false,true])('scripted scenes poll Skip on touch and Cross on desktop
    pad.cross=255;run(7037);expect(t.condition).toBe(true);
   }
  }
+});
+
+test.each([false,true])('Zeroing In adjusts the Uranus cruise speed when CJ catches up or drops back (touch %s)',touch=>{
+ const {runtime,run,t}=fixture(67,{},touch);
+ const globals=new DataView(runtime.scriptSpace.buffer,runtime.scriptSpace.byteOffset);
+ run(679);
+ expect(globals.getFloat32(29620,true)).toBe(touch?30:35);
+ runtime.scriptSpace.set([1,0,4,0],t.base+4312);
+ for(const [at,limit,delta] of [[4243,touch?30:45,1],[4281,touch?24:30,-1]]){
+  for(const steps of [0,1]){
+   const speed=limit-delta*steps;
+   globals.setFloat32(29620,speed,true);
+   t.ip=t.base+at;t.run(0,6);
+   expect(globals.getFloat32(29620,true)).toBeCloseTo(speed+delta*steps*.1,5);
+  }
+ }
+});
+
+test.each([false,true])('Zeroing In sets the garage return heading before the mobile fade delay (touch %s)',touch=>{
+ const setCharHeading=vi.fn();
+ const {runtime,t}=fixture(67,{setCharHeading},touch);
+ t.writeInt({type:2,value:12},1);
+ t.locals.setFloat32(462*4,91,true);
+ runtime.scriptSpace.set([1,0,4,0],t.base+7209);
+ t.ip=t.base+7201;t.run(100,2);
+ expect(setCharHeading.mock.calls).toEqual([[1,91]]);
+ expect(t.wakeTime).toBe(touch?600:100);
+ expect(t.ip-t.base).toBe(touch?7209:7213);
+});
+
+test.each([false,true])('STEAL4 keeps the dock Skip release latch and uses the mobile crane sequence (touch %s)',touch=>{
+ let down=false;
+ const {run,t,runtime}=fixture(69,{isCutsceneSkipButtonBeingPressed:()=>down},touch);
+ const pad=runtime.game.pads.pads[0];
+ for(const pressed of [true,false]){
+  down=pressed;pad.cross=pressed?0:255;
+  run(4644);
+  expect(t.condition).toBe(touch?!pressed:pressed);
+ }
+ for(const stage of [5,6,7]){
+  t.locals.setInt32(35*4,stage,true);run(4563);
+  expect(t.condition).toBe(stage<(touch?7:6));
+ }
+ run(5349);
+ expect(runtime.game.help.message).toBe(touch?'':'ST4_H08');
+ for(const at of [5024,5143])runtime.scriptSpace.set([1,0,4,0],t.base+at);
+ t.ip=t.base+472;t.run(0,2);
+ expect(t.ip-t.base).toBe((touch?5143:5024)+4);
+});
+
+test.each([false,true])('Puncture Wounds offers the Stinger for the assigned driver after the cooldown (touch %s)',touch=>{
+ let ride:number|undefined;
+ const {runtime,t}=fixture(70,{pedVehicle:()=>ride},touch);
+ const pads=runtime.game.pads,bytes=runtime.scriptSpace;
+ t.locals.setInt32(39*4,501,true);
+ for(const end of [5494,5620,5627,5632,5652])bytes.set([1,0,4,0],t.base+end);
+ for(const [car,time,left] of [[501,5000,3],[0,5001,3],[501,5001,0],[501,5001,3]]){
+  ride=car||undefined;t.locals.setInt32(32*4,time,true);t.writeInt({type:2,value:29664},left);
+  t.ip=t.base+5421;t.run(0,20);
+  expect(pads.stinger).toBe(touch&&!!ride&&time>5000&&left>0);
+ }
+ pads.pads[0].circle=255;t.ip=t.base+5421;t.run(0,20);
+ expect(t.ip-t.base).toBe(5498);
+ runtime.scriptSpace.set([1,0,4,0],t.ip);runtime.process(10,10);
+ expect(pads.stinger).toBe(false);
+});
+
+test.each([false,true])('Puncture Wounds leaves other mobile help intact after its first Stinger hint (touch %s)',touch=>{
+ let ride:number|undefined=501;
+ const {runtime,t}=fixture(70,{pedVehicle:()=>ride},touch);
+ const help=runtime.game.help;
+ t.locals.setInt32(39*4,501,true);
+ runtime.scriptSpace.set([1,0,4,0],t.base+1386);
+ const poll=()=>{t.ip=t.base+1327;t.run(0,16);return help.message;};
+ expect(poll()).toBe('STE5_03');
+ help.set(undefined,true,false,false,runtime.game.messages);
+ expect(poll()).toBe(touch?'':'STE5_03');
+ ride=undefined;help.set('OTHER',true,false,false,runtime.game.messages);
+ expect(poll()).toBe(touch?'OTHER':'');
 });
 
 test.each([false,true])('HEIST1 lets CJ retry the clerk after the mobile delay or desktop shoulder press (touch %s)',touch=>{
@@ -220,7 +302,7 @@ test.each([[2,9080],[37,19168],[37,22870],[37,31894],[57,16032]])(
   expect(op.name).toBe('SET_CHAR_HEALTH');
   expect(op.parameters.map(p=>p.value)).toEqual([12,100]);
   r.scriptSpace.set([1,0,4,0],op.end);
-  for(const [stat,expected] of [[569,100],[1000,176],[750,132]]){
+  for(const [stat,expected] of [[569,125],[1000,220],[750,165]]){
    r.game.stats.set(STAT_MAX_HEALTH,stat);
    r.game.playerInfo.updateMaxHealth(stat);
    t.ip=ip;t.run(0,2);
@@ -322,6 +404,17 @@ test.each([
   run(at);
   expect(t.readInt(op.parameters[0])).toBe((adding?45000:0)+(touch?mobile:desktop));
  }
+});
+
+test.each([false,true])('BMX and NRG-500 announce the same time they add per checkpoint (touch %s)',touch=>{
+ const {runtime,t,run}=fixture(133,{},touch),seconds=touch?15:10;
+ const timer=decodeScmInstruction(t.scriptSpace,t.base+1115).parameters[0];
+ t.writeInt(timer,45000);
+ run(1115);run(1123);
+ expect(t.readInt(timer)).toBe(45000+seconds*1000);
+ const message=runtime.game.messages.briefs[0];
+ expect(message).toMatchObject({key:'STUNT_3',visibleTime:1500});
+ expect(message?.numbers[0]).toBe(seconds);
 });
 
 test('N.O.E. waits for the Rustler, then sets health before the original heading',()=>{
@@ -525,6 +618,67 @@ test.each([
   expect(score(bronze)).toBe(70);
   expect(score(bronze+1)).toBeLessThan(70);
  }
+});
+
+test.each([false,true])('CRASH1 stocks the initial and both replacement pickups (touch %s)',touch=>{
+ const {runtime,run,t}=fixture(22,{},touch);
+ const pickups=runtime.game.pickups;
+ for(const [at,index] of [[1117,0],[16494,0],[20812,0],[20890,1]]){
+  t.locals.setInt32(214*4,index,true);
+  run(at);
+  const id=t.locals.getInt32((at<20000?132:133+index)*4,true);
+  expect(pickups.at(id)).toMatchObject({model:344,ammo:at===1117?0:touch?25:20});
+ }
+});
+
+test.each([false,true])('HOODS5 starts Sweet’s counter and schedules its first hit with the original draws (touch %s)',touch=>{
+ const rolls=touch?[0,0,16384]:[32767,0,0,16384];
+ const {runtime:r}=ScmRuntime.load(file,undefined,{next:()=>rolls.shift()!});
+ r.touchControls=touch;
+ r.loadAndLaunchMission(18);
+ const t=r.active[0].thread;
+ const health=()=>t.readInt({type:2,value:26724});
+ const deadline=()=>t.locals.getInt32(170*4,true);
+ const run=(at:number,time:number)=>{
+  t.locals.setInt32(32*4,time,true);
+  t.ip=t.base+at;t.run(0,20);
+ };
+ // Stop after the counter setup and before the next proximity test.
+ for(const end of [3345,3616])t.scriptSpace.set([1,0,4,0],t.base+end);
+ const initial=touch?110:100,first=1000+(touch?4500:2500);
+ run(3284,1000);
+ expect(r.game.onscreenTimer.counters[0]).toMatchObject({varId:26724,textKey:'SW5_A3'});
+ expect([health(),deadline(),rolls.length]).toEqual([initial,first,2]);
+ run(3513,first);
+ expect([health(),deadline(),rolls.length]).toEqual([initial,first,2]);
+ run(3513,first+1);
+ expect([health(),deadline(),rolls.length]).toEqual([initial-3,first+2501,0]);
+});
+
+test.each([[25,28],[26,29],[27,32],[0,0]])('SHRANGE restores shotgun %i and SMG %i without range ammo',(shotgun,smg)=>{
+ const inventory=new WeaponInventory();
+ inventory.installNative(readWeaponData(readFileSync('public/play/world/files/data/weapon.dat','utf8')));
+ for(const [weapon,ammo] of [[24,19],[shotgun,31],[smg,57],[31,89]])if(weapon)inventory.give(weapon,ammo);
+ const slot=(index:number)=>{
+  const type=inventory.inSlot(index)??0,a=inventory.ammo.get(type)!;
+  return {type,ammo:a.clip+a.reserve,model:inventory.info(type)?.models[0]??-1};
+ };
+ const slots=()=>[2,3,4,5].map(slot);
+ const before=slots();
+ const {t,run}=fixture(113,{
+  pedWeaponInSlot:(_,index)=>slot(index),hasModelLoaded:()=>true,
+  givePedWeapon:(_,type,ammo)=>{inventory.give(type,ammo);},
+  removeWeaponFromPed:(_,type)=>{inventory.clearWeapon(type);},
+ });
+ // Snapshot all four slots, issue each loaner, then execute the weapon cleanup.
+ for(const at of [1913,1929,1945,1961,2498,4706,4773,4840])run(at);
+ expect(slots().map(s=>s.type)).toEqual([22,25,28,30]);
+ // Include an empty loaner after detachment as well as residual range ammo.
+ if(shotgun===25)for(const weapon of [22,25,28,30])inventory.setTotalAmmo(weapon,0);
+ t.scriptSpace.set([1,0,4,0],t.base+10751);
+ t.ip=t.base+10479;t.run(0,60);
+ expect(t.ip).toBe(t.base+10755);
+ expect(slots()).toEqual(before);
 });
 
 test.each([false,true])('555 We Tip starts the clock at boarding or on return and preserves it through repairs (touch %s)',touch=>{
@@ -1191,6 +1345,102 @@ test.each([false,true])('Freight carries the station bonus into the timer and sh
  expect(runtime.game.messages.big[5][0]?.key).toBe(touch?undefined:'FREI_05');
 });
 
+test.each([false,true])('Courier bonus timing in each city on ordinary and final rounds (touch %s)',touch=>{
+ for(const [create,round] of [[10678,761],[10756,762],[10834,760]])for(const final of [false,true]){
+  const {runtime,run,t}=fixture(131,{},touch);
+  run(create);
+  t.locals.setInt32(round*4,final?4:1,true);
+  t.locals.setInt32(866*4,1,true);
+  runtime.scriptSpace.set([1,0,4,0],t.base+11391);
+  const frame=(ms:number)=>{
+   t.locals.setInt32(32*4,ms,true);
+   t.ip=t.base+11169;t.run(0,40);
+   return [runtime.game.menus.numInUse,t.locals.getInt32(868*4,true),t.locals.getInt32(866*4,true)];
+  };
+  expect(frame(2001)).toEqual([1,touch?0:1,1]);
+  expect(frame(4999)).toEqual(touch?[1,0,1]:final?[0,1,2]:[1,1,1]);
+  expect(frame(5190)).toEqual([touch||final?0:1,1,final?2:1]);
+  expect(t.locals.getInt32(32*4,true)).toBe(touch?0:5190);
+  if(touch){
+   const menus=runtime.game.menus;
+   expect(menus.create(0,'OTHER',0,0,80,1,true,true,0)).toBe(0);
+   if(!final){
+    expect(frame(1000)).toEqual([1,1,1]);
+    expect(frame(1001)).toEqual([1,1,2]);
+   }
+   run(11444);run(16329);
+   expect(menus.menus[0]?.title).toBe('OTHER');
+  }else if(!final)expect(frame(6001)).toEqual([0,1,2]);
+ }
+});
+
+test('Courier cleanup on touch closes the result only while it is on screen',()=>{
+ const {runtime,run,t}=fixture(131,{},true);
+ const menus=runtime.game.menus;
+ menus.create(0,'OTHER',0,0,80,1,true,true,0);
+ run(16329);
+ expect(menus.menus[0]?.title).toBe('OTHER');
+ run(10678);run(11142);run(16329);
+ expect(menus.numInUse).toBe(1);
+ expect(menus.menus[0]?.title).toBe('OTHER');
+});
+
+test.each([false,true])('PIMP handles successive fares even if a dropoff restarts TIMERA (touch %s)',touch=>{
+ const {runtime,t}=fixture(127,{},touch);
+ const {game}=runtime,{menus,onscreenTimer}=game;
+ const set=(slot:number,n:number)=>t.locals.setInt32(slot*4,n,true);
+ const other=menus.create(0,'OTHER',0,0,80,1,true,true,0);
+ runtime.scriptSpace.set([1,0,4,0],t.base+29809);
+ let total=game.money;
+ for(let n=1;n<=3;n++){
+  set(49,n);set(37,n%2);set(520,1);
+  onscreenTimer.addClock(32984,undefined,0);
+  const tick=(at:number,ms:number)=>{
+   set(32,ms);t.ip=t.base+at;t.run(0,70);
+  };
+  tick(29178,5001);
+  expect(menus.numInUse).toBe(2);
+  expect(menus.menus[1]?.numbers[1].slice(0,3)).toEqual([300,n,300*n]);
+  expect(onscreenTimer.clock.varId).toBe(touch?0:32984);
+  if(touch){
+   expect(t.locals.getInt32(32*4,true)).toBe(0);
+   expect(t.ip-t.base).toBe(29615);
+   tick(29615,4999);
+   expect(menus.numInUse).toBe(2);
+   expect(game.money).toBe(total);
+   expect(game.stats.get(36)).toBe(150*(n-1)*n);
+   tick(29615,5000);
+  }
+  total+=300*n;
+  expect(game.money).toBe(total);
+  expect(game.stats.get(36)).toBe(150*n*(n+1));
+  expect(menus.numInUse).toBe(touch?1:2);
+  expect(menus.menus[other]?.title).toBe('OTHER');
+ }
+ if(touch){
+  expect(menus.create(0,'LATER',0,0,80,1,true,true,0)).toBe(1);
+  runtime.scriptSpace.set([1,0,4,0],t.base+38045);
+  t.ip=t.base+38022;t.run(0,8);
+  expect(menus.menus[1]?.title).toBe('LATER');
+ }else{
+  set(32,6001);t.ip=t.base+29735;t.run(0,20);
+  expect(menus.numInUse).toBe(1);
+ }
+});
+
+test('PIMP interruption during a touch receipt closes it without awarding earnings',()=>{
+ const {runtime,t}=fixture(127,{},true);
+ const {game}=runtime,money=game.money;
+ t.locals.setInt32(49*4,3,true);
+ t.ip=t.base+29344;t.run(0,30);
+ expect(game.menus.numInUse).toBe(1);
+ runtime.scriptSpace.set([1,0,4,0],t.base+38045);
+ t.ip=t.base+38022;t.run(0,8);
+ expect(game.menus.numInUse).toBe(0);
+ expect(game.money).toBe(money);
+ expect(game.stats.get(36)).toBe(0);
+});
+
 test.each([[126,2145,2773],[127,37316,37455]])('job %i resumes its touch cancellation after 100 ms',(id,at,next)=>{
  const {t}=fixture(id,{},true);
  t.ip=t.base+at;t.run(500,1);
@@ -1495,4 +1745,134 @@ test.each([false,true])('ZERO4 separates Magnet from Cancel and retires its desk
  run(20574);expect(t.condition).toBe(false);
  run(23634);expect(t.condition).toBe(touch);
  run(10869);expect(runtime.game.help.message).toBe(touch?'':'Z4_H22');
+});
+
+test.each(['touch','restore','desktop','modified'])('Easter Basin export confirmation, %s MAIN',mode=>{
+ const enableCraneControls=vi.fn(),fade=vi.fn();
+ const {runtime}=ScmRuntime.load(file,{enableCraneControls,fade});
+ runtime.touchControls=mode!=='desktop';
+ const bytes=runtime.scriptSpace;
+ if(mode==='modified')bytes[135357]^=1;
+ const t=mode==='restore'?runtime.replaceMainThreads([{id:95,ip:120935}])[0]:runtime.start(120447).thread;
+ const {pads}=runtime.game,android=mode==='touch'||mode==='restore';
+ // Pause after the real stage-2 checks and after DO_FADE. No need to
+ // construct a complete vehicle delivery or touch the reward code here.
+ bytes.set([1,0,4,0],124093);bytes.set([1,0,4,0],124118);
+ const stage=()=>t.locals.getInt32(16*4,true);
+ const poll=(ms:number,cross:boolean)=>{
+  pads.pads[0].cross=cross?255:0;
+  t.locals.setInt32(32*4,ms,true);
+  t.ip=123983;t.run(ms);
+  return stage();
+ };
+ t.locals.setInt32(16*4,1,true);
+ t.ip=123945;t.run(0);
+ expect(stage()).toBe(2);
+ if(!android){
+  expect(enableCraneControls).not.toHaveBeenCalled();
+  expect(pads.exportConfirmation).toBe(false);
+  expect(poll(20,true)).toBe(3);
+  t.locals.setInt32(16*4,2,true);expect(poll(5001,false)).toBe(3);
+  return;
+ }
+ expect(enableCraneControls).toHaveBeenCalledWith(false,false,false);
+ expect(pads.exportConfirmation).toBe(true);
+ expect(poll(5000,true)).toBe(2);
+ expect(poll(5200,false)).toBe(2);
+ expect(poll(6700,true)).toBe(3);
+ // Stage 3 restores all three crane inputs before fading out.
+ t.ip=124111;t.run(6700);
+ expect(enableCraneControls.mock.calls).toEqual([[false,false,false],[true,true,true]]);
+ expect(pads.exportConfirmation).toBe(false);
+ expect(fade).toHaveBeenCalledWith(500,0,6700);
+});
+
+test.each([[10284,10496],[11882,12094],[15168,15380]])('POOL2 accepts widget 74 on release after the mobile delay at +%i',(check,clear)=>{
+ const {run,t,runtime}=fixture(8,{},true),pads=runtime.game.pads;
+ const step=(ms:number,button='')=>{
+  updateScriptPad(pads,{scriptDown:code=>code===button,scriptMouseMovement:{x:0,y:0},bicycleLean:0},'thirdPerson',false,false,false);
+  pads.poolQuit=false;
+  t.locals.setInt32(182*4,ms,true);run(196);run(check);
+  if(!t.condition)run(clear);
+  return t.condition;
+ };
+ expect(step(900)).toBe(false);expect(pads.poolQuit).toBe(true);
+ expect(step(100,'PoolQuit')).toBe(false);
+ expect(t.locals.getInt32(183*4,true)).toBe(0);
+ t.locals.setInt32(127*4,1,true);expect(step(1,'PoolQuit')).toBe(false);
+ t.locals.setInt32(127*4,0,true);expect(step(1,'PoolQuit')).toBe(true);
+ expect(t.locals.getInt32(183*4,true)).toBe(1002);
+ expect(pads.pads[0].triangle).toBe(0);
+ expect(step(16,'PoolQuit')).toBe(false);
+});
+
+test.each([false,true])('POOL2 keeps physical Enter and the shooting view Back independent of Quit (touch %s)',touch=>{
+ const {run,t,runtime}=fixture(8,{},touch),pads=runtime.game.pads;
+ t.locals.setInt32(182*4,1200,true);run(196);run(15168);run(15380);
+ expect(pads.poolQuit).toBe(touch);
+ expect(t.locals.getInt32(183*4,true)).toBe(0);
+ updateScriptPad(pads,{scriptDown:code=>code==='KeyF',scriptMouseMovement:{x:0,y:0},bicycleLean:0},'thirdPerson',false,false,false);
+ t.locals.setInt32(182*4,50,true);run(196);run(15168);
+ expect(t.condition).toBe(true);run(15193);expect(t.condition).toBe(false);
+ t.locals.setInt32(182*4,951,true);run(196);run(15193);expect(t.condition).toBe(true);
+ pads.poolQuit=false;run(15542);expect(t.condition).toBe(true);expect(pads.poolQuit).toBe(false);
+ updateScriptPad(pads,{scriptDown:code=>code==='PoolQuit',scriptMouseMovement:{x:0,y:0},bicycleLean:0},'thirdPerson',false,false,false);
+ expect(pads.poolQuitReleased).toBe(false);run(15542);expect(t.condition).toBe(false);
+});
+
+test('POOL2 starts its release clock anew on relaunch and ignores a stale release after the pause menu',()=>{
+ const {run,t,runtime}=fixture(8,{},true),pads=runtime.game.pads;
+ run(0);t.locals.setInt32(182*4,2000,true);run(196);run(15168);
+ expect(pads.poolQuit).toBe(true);
+ const input={scriptDown:(code:string)=>code==='PoolQuit',scriptMouseMovement:{x:0,y:0},bicycleLean:0};
+ updateScriptPad(pads,input,'thirdPerson',false,false,true);run(15168);expect(t.condition).toBe(false);
+ runtime.terminateAllWithName('POOL2');
+ runtime.loadAndLaunchMission(8);
+ const next=runtime.active[0].thread;
+ expect(next).not.toBe(t);
+ const step=(at:number)=>{
+  next.ip=next.base+at;
+  expect(()=>next.run(0,1)).toThrow(/watchdog/);
+ };
+ next.locals.setInt32(182*4,16,true);step(196);step(15168);
+ updateScriptPad(pads,input,'thirdPerson',false,false,false);step(15168);
+ expect(next.condition).toBe(false);expect(pads.poolQuitReleased).toBe(false);
+});
+
+test('a simultaneous POOL2 widget release and Triangle press take the exit branch once',()=>{
+ const {run,t,runtime}=fixture(8,{},true),pads=runtime.game.pads;
+ t.locals.setInt32(182*4,1210,true);run(196);run(15168);run(15380);
+ const input={scriptDown:(code:string)=>code==='KeyF'||code==='PoolQuit',scriptMouseMovement:{x:0,y:0},bicycleLean:0};
+ updateScriptPad(pads,input,'thirdPerson',false,false,false);
+ expect(pads.poolQuitReleased).toBe(true);expect(pads.pads[0].triangle).toBe(255);
+ run(15168);expect(t.condition).toBe(true);expect(pads.poolQuitReleased).toBe(false);
+ run(15193);expect(t.condition).toBe(true);
+ run(15334);run(15341);
+ expect(t.locals.getInt32(108*4,true)).toBe(1);expect(t.locals.getInt32(127*4,true)).toBe(1);
+ run(15186);expect(t.condition).toBe(false);
+ pads.pads[0].triangle=0;run(15168);expect(t.condition).toBe(false);
+});
+
+test.each([false,true])('MTBIKER chooses the rival speed before counting CJ on touch (%s)',touch=>{
+ const {runtime,t,run,task}=fixture(132,{},touch);
+ const globals=new DataView(runtime.scriptSpace.buffer,runtime.scriptSpace.byteOffset);
+ globals.setInt32(7196,1,true);
+ for(const ip of [1533,1543,1553])run(ip); // Course one speeds 38, 27, 23.
+ runtime.scriptSpace.set([1,0,4,0],t.base+12227);
+ const speed=(ahead:number,gate=4)=>{
+  t.locals.setInt32(758*4,ahead,true);
+  t.locals.setInt32(644*4,0,true);
+  t.locals.setInt32(745*4,gate,true);
+  t.locals.setFloat32(655*4,31,true); // Some places keep the previous speed.
+  run(11862); // Increment for display.
+  t.ip=t.base+12024;t.run(0,30);
+  expect(t.locals.getInt32(758*4,true)).toBe(ahead+1);
+  t.locals.setInt32(738*4,5,true);
+  const drive=task(13932);
+  expect(drive).toMatchObject({kind:'carDriveToCoord',speed:t.locals.getFloat32(655*4,true)});
+  return drive.speed;
+ };
+ expect([0,1,2,3,4,5].map(n=>speed(n))).toEqual(touch?[38,38,38,27,31,31]:[38,38,27,31,31,23]);
+ expect(speed(2,16)).toBe(23);
+ expect(speed(3,17)).toBe(touch?23:31);
 });

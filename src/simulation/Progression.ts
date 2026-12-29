@@ -1,3 +1,5 @@
+import {captureSideJobCheckpoint,readSideJobCheckpoint,restoreSideJobCheckpoint,type SideJobCheckpoint} from './sideJobCheckpoint';
+import type {NativeCheats} from './nativeCheats';
 import {captureGymCheckpoint,readGymCheckpoint,restoreGymCheckpoint,type GymCheckpoint} from './gymCheckpoint';
 import {readSavedCalendar,type SavedCalendar} from '../engine/ScmClock';
 import {STAT_DAYS_PASSED_IN_GAME,STAT_NUMBER_OF_HOSPITAL_VISITS,STAT_TIMES_BUSTED} from './nativeGameLogic';
@@ -7,7 +9,7 @@ import {WEAPONS} from '../weapons/catalog';
 import {skillStatWeapon,type WeaponInventory} from '../weapons/Inventory';
 import {weaponTraining} from '../weapons/weaponTraining';
 import type {Simulation} from './Simulation';
-import {STAT_CITY_UNLOCKED,STAT_CRIMINALS_KILLED_ON_VIGILANTE_MISSION,STAT_FLYING_SKILL,STAT_HIGHEST_VIGILANTE_MISSION_LEVEL,STAT_KILLS_SINCE_LAST_CHECKPOINT,STAT_PEOPLE_YOUVE_WASTED,STAT_PHOTOGRAPHS_TAKEN,STAT_TOTAL_LEGITIMATE_KILLS,type ScmStats} from '../engine/ScmGameState';
+import {STAT_CITY_UNLOCKED,STAT_FIRES_EXTINGUISHED,STAT_HIGHEST_FIREFIGHTER_MISSION_LEVEL,STAT_CRIMINALS_KILLED_ON_VIGILANTE_MISSION,STAT_FLYING_SKILL,STAT_HIGHEST_PARAMEDIC_MISSION_LEVEL,STAT_HIGHEST_VIGILANTE_MISSION_LEVEL,STAT_LIVES_SAVED_ON_AMBULANCE_MISSION,STAT_KILLS_SINCE_LAST_CHECKPOINT,STAT_PEOPLE_YOUVE_WASTED,STAT_PHOTOGRAPHS_TAKEN,STAT_TOTAL_LEGITIMATE_KILLS,ScmStats} from '../engine/ScmGameState';
 import {parseFlightSchoolProgress,readFlightSchoolProgress,writeFlightSchoolProgress,type FlightSchoolProgress} from '../assets/flightSchoolProgress';
 import type {FlightSchoolLayout} from '../assets/scmFlightSchool';
 import {CHEAT_ALL_TAXIS_NITRO,CHEAT_PROSTITUTES_PAY_YOU} from '../engine/ScmCheats';
@@ -15,6 +17,7 @@ import type {ScmRuntime} from '../engine/ScmRuntime';
 import type {ScmPickups} from '../engine/ScmPickups';
 import {bindFlightSchoolStory,parseFlightSchoolStory,type FlightSchoolStoryProgress} from './flightSchoolStory';
 import {NativeZonesVisited} from '../world/nativeZonesVisited';
+import {TRAVEL_STATS} from './nativePlayerTravel';
 import {STAT_LONGEST_WHEELIE_DISTANCE,STAT_LONGEST_STOPPIE_DISTANCE,STAT_LONGEST_2_WHEELS_DISTANCE,
  STAT_LONGEST_WHEELIE_TIME,STAT_LONGEST_STOPPIE_TIME,STAT_LONGEST_2_WHEELS_TIME} from './nativeWheelStats';
 import {STAT_AUTO_REPAIR_AND_PAINTING_BUDGET,STAT_VEHICLE_RESPRAYS,HIDEOUT_SLOT_COUNT,STORED_CARS_PER_GARAGE,readStoredCar,type StoredCar} from '../engine/ScmGarages';
@@ -35,7 +38,9 @@ export function readCheckpointSlot(value:string|null){
  return value&&/^[1-8]$/.test(value)?Number(value):undefined;
 }
 const checkpointKey=(slot:number)=>slot===1?KEY:`${KEY}.slot${slot}`;
-// The completion latch COPCAR reads before awarding the level 12 upgrade in the bundled MAIN.SCM.
+// AMBULAN and COPCAR read these globals before awarding the one-time level 12 upgrades.
+const FIREFIGHTER_COMPLETED=1489*4;
+const PARAMEDIC_COMPLETED=1487*4;
 const VIGILANTE_COMPLETED=1488*4;
 const validMoney=(n:number)=>Number.isInteger(n)&&n>=-9999999&&n<=999999999;
 
@@ -172,17 +177,27 @@ export class Progression {
  private readFlightSchoolStory?:()=>FlightSchoolStoryProgress|undefined;
  private cityUnlocked?:number;
  private maxArmour?:number;
+ private paramedicCompleted=false;
+ private livesSaved?:number;
+ private highestParamedicLevel?:number;
+ private firefighterCompleted=false;
+ private firesExtinguished?:number;
+ private highestFirefighterLevel?:number;
  private vigilanteCompleted=false;
  private vigilanteKills=0;
  private highestVigilanteLevel=0;
  private rewards?:MissionRewards;
  private gym?:GymCheckpoint;
+ private sideJobs?:SideJobCheckpoint;
  private scriptBinding?:{game:ScmRuntime['game'];globals:DataView};
  private readonly vehicleStats:Record<number,number>={};
+ private travelStats?:ScmStats;
  private photographsTaken?:number;
  private visits={arrests:0,days:0,hospital:0,safehouse:0};
  private killStats={people:0,pending:0,career:0};
  private killsByPedType=new Int32Array(32);
+ private cheatHistory?:Pick<NativeCheats,'timesCheated'|'hasCheated'>;
+ private radioListenTimes?:number[];
  /** CStats::Save/Load (PC 0x5D3B40/0x5D3BF0) store fat/stamina/muscle/raw max health (21–24) as floats and lungs (225) as int.
   * This browser-save subset keeps their current values; native training counters are not serialized. */
  readonly trainingStats={stamina:100,lungCapacity:0,fat:0,muscle:0,maxHealth:569};
@@ -258,8 +273,12 @@ export class Progression {
    this.preserveCheckpoint=fresh&&manualSavesOnly&&data?.reset!==true&&validCheckpointLocation(data?.savedLocation);
    if(!data||fresh||data.reset===true)return;
    this.hadSave=true;
-   // CPlayerInfo::m_nMoney is signed: the HUD draws a debt as -$%07d.
-   if(validMoney(data.money))sim.money=data.money;
+   // Android CPlayerInfo::Save/Load stores the signed balance and its
+   // rolling display independently (+0 and +0xc). Older slots have only cash.
+   if(validMoney(data.money)){
+    sim.money=data.money;
+    sim.displayMoney=validMoney(data.displayMoney)?data.displayMoney:data.money;
+   }
    // Stat 160 is int32. Older browser distance awards stored fractions in the natural 0–1000 range.
    const driving=data.drivingSkill;
    if(typeof driving==='number'&&Number.isFinite(driving)&&driving>=-2147483648&&driving<=2147483647&&(Number.isInteger(driving)||driving>=0&&driving<=1000))this.drivingSkill=Math.trunc(driving);
@@ -275,6 +294,15 @@ export class Progression {
    if(Number.isInteger(data.maxArmour)&&finite(data.maxArmour,255))this.maxArmour=data.maxArmour;
    this.rewards=readMissionRewards(data.rewards);
    this.gym=readGymCheckpoint(data.gym);
+   this.sideJobs=readSideJobCheckpoint(data.sideJobs,this.rewards);
+   this.paramedicCompleted=data.paramedicCompleted===true;
+   if(int32(data.livesSaved)&&data.livesSaved>=0)this.livesSaved=data.livesSaved;
+   if(int32(data.highestParamedicLevel)&&data.highestParamedicLevel>=0&&data.highestParamedicLevel<=12)this.highestParamedicLevel=data.highestParamedicLevel;
+   // In older compact slots only FIRETRU could grant fireproofing.
+   this.firefighterCompleted=data.firefighterCompleted===true||(data.firefighterCompleted===undefined&&this.rewards?.fireProof===true);
+   if(int32(data.firesExtinguished)&&data.firesExtinguished>=0)this.firesExtinguished=data.firesExtinguished;
+   if(int32(data.highestFirefighterLevel)&&data.highestFirefighterLevel>=0&&data.highestFirefighterLevel<=12)this.highestFirefighterLevel=data.highestFirefighterLevel;
+   else if(this.firefighterCompleted&&data.highestFirefighterLevel===undefined)this.highestFirefighterLevel=12;
    this.vigilanteCompleted=data.vigilanteCompleted===true;
    if(Number.isInteger(data.vigilanteKills)&&finite(data.vigilanteKills,0x7fffffff))this.vigilanteKills=data.vigilanteKills;
    if(Number.isInteger(data.highestVigilanteLevel)&&finite(data.highestVigilanteLevel,0x7fffffff))this.highestVigilanteLevel=data.highestVigilanteLevel;
@@ -284,17 +312,24 @@ export class Progression {
     if(int32(value)&&value>=0)this.visits[key]=value;
    }
    if(data.vehicleStats&&typeof data.vehicleStats==='object'&&!Array.isArray(data.vehicleStats)){
-    for(const id of VEHICLE_STATS){
+    for(const id of [...VEHICLE_STATS,...TRAVEL_STATS]){
      const value=data.vehicleStats[id];
      if(typeof value!=='number'||value<0||!Number.isFinite(Math.fround(value)))continue;
-     if(id===STAT_VEHICLE_RESPRAYS&&!int32(value))continue;
-     this.vehicleStats[id]=id===STAT_VEHICLE_RESPRAYS?value:Math.fround(value);
+     const integer=!ScmStats.isFloat(id);
+     if(integer&&!int32(value))continue;
+     this.vehicleStats[id]=integer?value:Math.fround(value);
     }
    }
    const kills=data.killStats;
    for(const [key] of KILL_STATS)if(int32(kills?.[key]))this.killStats[key]=kills[key];
    const byType=kills?.byType;
    if(Array.isArray(byType)&&byType.length===this.killsByPedType.length&&byType.every(int32))this.killsByPedType.set(byType);
+   // CStats::Load (Android 0x56d95c) reads fourteen 32-bit station timers.
+   const history=data.cheatHistory;
+   if(int32(history?.timesCheated)&&history.timesCheated>=0&&typeof history.hasCheated==='boolean')
+    this.cheatHistory={timesCheated:history.timesCheated,hasCheated:history.hasCheated};
+   const radio=data.radioListenTimes;
+   if(Array.isArray(radio)&&radio.length===14&&radio.every((ms:unknown)=>int32(ms)&&ms>=0))this.radioListenTimes=radio;
    const training=data.trainingStats,lung=training?.lungCapacity;
    for(const field of ['stamina','fat','muscle','maxHealth'] as const){const value=training?.[field];if(typeof value==='number'&&Number.isFinite(value)&&Number.isFinite(Math.fround(value))){this.trainingStats[field]=Math.fround(value);if(field!=='stamina')this.bodyStatsOwned.add(field);}}
    if(Number.isInteger(lung)&&lung>=-2147483648&&lung<=2147483647)this.trainingStats.lungCapacity=lung;
@@ -356,11 +391,12 @@ export class Progression {
  bindBikeStats(stats:ScmStats){
   stats.bind(229,{get:()=>this.bikeSkill,set:value=>{this.bikeSkill=value;}});
  }
- /** Restore permanent rewards, workout history and COPCAR records after MAIN initializes. */
+ /** Restore permanent rewards, workout history and emergency mission records after MAIN initializes. */
  bindScriptProgress({game,scriptSpace:space}:ScmRuntime){
   const globals=new DataView(space.buffer,space.byteOffset,space.byteLength);
   this.scriptBinding={game,globals};
   if(this.gym)restoreGymCheckpoint(globals,this.gym);
+  if(this.hadSave)restoreSideJobCheckpoint(globals,game.stats,this.sideJobs,this.inventory.fightingStyle);
   if(this.rewards){
    const {doesNotGetTired,fireProof,fastReload,taxiBoost,pimp}=this.rewards;
    Object.assign(game.playerInfo,{doesNotGetTired,fireProof,fastReload});
@@ -368,9 +404,29 @@ export class Progression {
    game.cheats.set(CHEAT_PROSTITUTES_PAY_YOU,pimp);
   }
   if(this.maxArmour!==undefined)game.playerInfo.maxArmour=this.maxArmour;
+  // Keep these stats in the script arrays so a full campaign restore can still
+  // replace them, including checkpoints made before background saves kept them.
+  // AMBULAN sets 1 at the award, then 2 as its cleanup starts the temporary BACKON HUD task.
+  if(this.paramedicCompleted)globals.setInt32(PARAMEDIC_COMPLETED,2,true);
+  if(this.livesSaved!==undefined)game.stats.set(STAT_LIVES_SAVED_ON_AMBULANCE_MISSION,this.livesSaved);
+  if(this.highestParamedicLevel!==undefined)game.stats.set(STAT_HIGHEST_PARAMEDIC_MISSION_LEVEL,this.highestParamedicLevel);
+  // FIRETRU also uses 1 for its one-time award, then 2 after BACKON is started.
+  if(this.firefighterCompleted)globals.setInt32(FIREFIGHTER_COMPLETED,2,true);
+  if(this.firesExtinguished!==undefined)game.stats.set(STAT_FIRES_EXTINGUISHED,this.firesExtinguished);
+  if(this.highestFirefighterLevel!==undefined)game.stats.set(STAT_HIGHEST_FIREFIGHTER_MISSION_LEVEL,this.highestFirefighterLevel);
   if(this.vigilanteCompleted)globals.setInt32(VIGILANTE_COMPLETED,1,true);
   game.stats.bind(STAT_CRIMINALS_KILLED_ON_VIGILANTE_MISSION,{get:()=>this.vigilanteKills,set:value=>{this.vigilanteKills=value;}});
   game.stats.bind(STAT_HIGHEST_VIGILANTE_MISSION_LEVEL,{get:()=>this.highestVigilanteLevel,set:value=>{this.highestVigilanteLevel=value;}});
+ }
+ /** Android saves stat 137 separately from m_bHasPlayerCheated.
+  * ResetCheats clears the flag while preserving the lifetime count. */
+ bindCheatHistory(stats:ScmStats,cheats:NativeCheats){
+  if(this.cheatHistory){
+   cheats.timesCheated=this.cheatHistory.timesCheated;
+   cheats.hasCheated=this.cheatHistory.hasCheated;
+  }
+  this.cheatHistory=cheats;
+  stats.bind(137,{get:()=>cheats.timesCheated,set:v=>{cheats.timesCheated=v;}});
  }
  /** CStats::Save persists recovery history alongside kill totals and counts by pedestrian type. */
  bindHistoryStats(stats:ScmStats){
@@ -378,6 +434,13 @@ export class Progression {
   // survive separately and cannot tell us how many photos CJ has taken.
   this.photographsTaken??=stats.get(STAT_PHOTOGRAPHS_TAKEN);
   stats.bind(STAT_PHOTOGRAPHS_TAKEN,{get:()=>this.photographsTaken??0,set:value=>{this.photographsTaken=value;}});
+  // Keep travel in the native arrays. A full campaign restores them after
+  // this binding, and an older slot may have no compact copy of these stats.
+  for(const id of TRAVEL_STATS){
+   const value=this.travelStats?this.travelStats.storedValue(id):this.vehicleStats[id];
+   if(value!==undefined)stats.set(id,value);
+  }
+  this.travelStats=stats;
   // GET_WHEELIE_STATS consumes the last run. Only the permanent records
   // in CStats survive a save, so loading cannot announce the stunt again.
   for(const id of VEHICLE_STATS){
@@ -392,6 +455,11 @@ export class Progression {
   stats.pedsKilledOfThisType.set(this.killsByPedType);
   this.killsByPedType=stats.pedsKilledOfThisType;
  }
+ /** Audio may load after the first save. Restore the counters before the first station starts. */
+ bindRadioStats(times:number[]){
+  if(this.radioListenTimes)for(let i=0;i<times.length;i++)times[i]=this.radioListenTimes[i];
+  this.radioListenTimes=times;
+ }
  /** Restore just the asset pickups present in the saved game, rebinding globals to the new pool handles. */
  bindScriptAssetRevenue(runtime:ScmRuntime){
   const pickups=this.scriptRevenueSource=runtime.game.pickups,saved=this.scriptAssetRevenue;
@@ -405,13 +473,21 @@ export class Progression {
    pending.set(key,row);
   }
   const space=runtime.scriptSpace,globals=new DataView(space.buffer,space.byteOffset,space.byteLength);
+  const restoreSite=(offset:number,handle:number)=>{
+   globals.setInt32(offset,handle,true);
+   // BCOUR +15606, +15960 and +15252 set these one-time award bits just
+   // before creating the revenue pickup. Older slots kept only the pickup.
+   if(offset===7984)globals.setInt32(7968,1,true);
+   if(offset===7992)globals.setInt32(7976,1,true);
+   if(offset===8000)globals.setInt32(7972,1,true);
+  };
   for(const pickup of pickups.protectionPickups()){
    const {x,y,z}=pickup.position,key=assetRevenueKey([x,y,z]),offset=sites.get(key);
    if(offset==null)continue;
    const restored=pending.get(key);
    if(restored){
     pickups.restoreProtectionTerms(pickup,restored[3],restored[4]);
-    globals.setInt32(offset,pickup.handle,true);
+    restoreSite(offset,pickup.handle);
     pending.delete(key);
    }else{
     if(globals.getInt32(offset,true)===pickup.handle)globals.setInt32(offset,-1,true);
@@ -420,7 +496,7 @@ export class Progression {
   }
   for(const [key,[x,y,z,limit,rate]] of pending){
    const handle=pickups.createProtectionPickup({x,y,z},limit,rate);
-   globals.setInt32(sites.get(key)!,handle,true);
+   restoreSite(sites.get(key)!,handle);
   }
   return this.restoredScriptAssetRevenue=true;
  }
@@ -531,6 +607,11 @@ export class Progression {
    const mapVisibility=checkpoint?.mapVisibility??this.savedMapVisibility;
    const buildingSwaps=checkpoint?checkpoint.buildingSwaps:this.savedBuildingSwaps;
    const script=this.scriptBinding;
+   const vehicleStats={...this.vehicleStats};
+   if(this.travelStats)for(const id of TRAVEL_STATS){
+    const value=this.travelStats.storedValue(id);
+    if(value)vehicleStats[id]=value;else delete vehicleStats[id];
+   }
    // Open hideouts have empty slots while their cars stand in the world. A periodic or
    // page-hide save needs the same snapshot as a save disc, without committing its removals.
    const garages=script?.game.garages;
@@ -543,21 +624,31 @@ export class Progression {
    const byType=this.killsByPedType.some(count=>count!==0)?[...this.killsByPedType]:undefined;
    const state=JSON.stringify({
     version:1,quick:mobile?.kind==='mission'?undefined:mobile,auto:mobile?.kind==='mission'?mobile:undefined,
-    savedAt:mobile?Date.now():undefined,money:this.sim.money,selected:this.inventory.selected,fightingStyle:this.inventory.fightingStyle,allowedAttackMoves:this.inventory.allowedAttackMoves,meleeMoveMask:true,
+    savedAt:mobile?Date.now():undefined,money:this.sim.money,displayMoney:this.sim.displayMoney,selected:this.inventory.selected,fightingStyle:this.inventory.fightingStyle,allowedAttackMoves:this.inventory.allowedAttackMoves,meleeMoveMask:true,
     ammo:this.inventory.ammoRows(),owned:[...this.inventory.owned],practice:[...this.inventory.practice],pickups:[...this.pickups],
     ownedProperties:this.ownedProperties.size?[...this.ownedProperties]:undefined,
     propertyOffers:this.propertyOffers.size?[...this.propertyOffers]:undefined,
     assetRevenue:this.savedAssetRevenue(),
+    cheatHistory:this.cheatHistory&&(this.cheatHistory.hasCheated||this.cheatHistory.timesCheated)?
+     {timesCheated:this.cheatHistory.timesCheated,hasCheated:this.cheatHistory.hasCheated}:undefined,
+    radioListenTimes:this.radioListenTimes?.some(Boolean)?this.radioListenTimes:undefined,
     scriptAssetRevenue:this.savedScriptAssetRevenue(),
     stuntJumpsFound:[...this.stuntJumpsFound],stuntJumpsDone:[...this.stuntJumpsDone],savedLocation:checkpoint?.location??this.savedLocation,
     drivingSkill:this.drivingSkill,cyclingSkill:this.cyclingSkill,bikeSkill:this.bikeSkill,cityUnlocked:this.cityUnlocked,trainingStats:this.savedTrainingStats(),
     rewards:script?missionRewards(script.game):this.rewards,
     gym:script?captureGymCheckpoint(script.globals):this.gym,
+    sideJobs:script?captureSideJobCheckpoint(script.globals,script.game.stats):this.sideJobs,
     maxArmour:script?.game.playerInfo.maxArmour??this.maxArmour,
+    paramedicCompleted:(script?[1,2].includes(script.globals.getInt32(PARAMEDIC_COMPLETED,true)):this.paramedicCompleted)||undefined,
+    livesSaved:(script?.game.stats.get(STAT_LIVES_SAVED_ON_AMBULANCE_MISSION)??this.livesSaved)||undefined,
+    highestParamedicLevel:(script?.game.stats.get(STAT_HIGHEST_PARAMEDIC_MISSION_LEVEL)??this.highestParamedicLevel)||undefined,
+    firefighterCompleted:(script?[1,2].includes(script.globals.getInt32(FIREFIGHTER_COMPLETED,true)):this.firefighterCompleted)||undefined,
+    firesExtinguished:(script?.game.stats.get(STAT_FIRES_EXTINGUISHED)??this.firesExtinguished)||undefined,
+    highestFirefighterLevel:(script?.game.stats.get(STAT_HIGHEST_FIREFIGHTER_MISSION_LEVEL)??this.highestFirefighterLevel)||undefined,
     vigilanteCompleted:(script?script.globals.getInt32(VIGILANTE_COMPLETED,true)===1:this.vigilanteCompleted)||undefined,
     vigilanteKills:this.vigilanteKills||undefined,highestVigilanteLevel:this.highestVigilanteLevel||undefined,
     photographsTaken:this.photographsTaken||undefined,
-    vehicleStats:this.vehicleStats,visits,killStats:kills.people||kills.pending||kills.career||byType?{...kills,byType}:undefined,
+    vehicleStats,visits,killStats:kills.people||kills.pending||kills.career||byType?{...kills,byType}:undefined,
     flyingSkill:this.flyingSkill,flightSchool:this.savedFlightSchool(),
     flightSchoolStory:this.readFlightSchoolStory?this.readFlightSchoolStory()??null:this.flightSchoolStory,
     tags:this.tags,zonesVisited:this.zones.save(),storedCars,mapVisibility,buildingSwaps,

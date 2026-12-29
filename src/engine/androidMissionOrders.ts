@@ -7,6 +7,7 @@ import {requireScmWorldAdapter as world,SCM_GAME_COMMANDS} from './ScmGameComman
 import {STAT_MAX_HEALTH} from './ScmGameState';
 import {TIMER_DECREASE} from './ScmOnscreenTimer';
 import {BUTTON} from './ScmPads';
+import {GymCircle} from '../input/GymCircle';
 import {scmOpcode} from './scmOpcodes';
 
 // Only the literal substitutions can run offline without game state.
@@ -19,16 +20,17 @@ const fingerprints=new Map([
  [2,605088348],[17,695818304],[27,1486268816],[29,66724934],
  [35,3668635553],[37,160741538],[39,1920043739],[57,289747072],[59,1118325555],[73,3888883815],
  [77,3024653884],[84,1541361324],[88,2126791197],
- [91,227493157],[92,1172417057],[97,36374605],[113,3855014807],[128,1857047247]
+ [91,227493157],[92,1172417057],[97,36374605],[113,3855014807],[127,3227412983],[128,1857047247]
 ]);
 
 const touchFingerprints=new Map([
- [11,601572919],[15,4270780613],[19,2990547164],[20,1133871053],[24,2176424862],[26,1304264308],
+ [8,4033794563],[11,601572919],[15,4270780613],[18,367503023],[19,2990547164],[20,1133871053],[22,2183753496],[24,2176424862],[26,1304264308],
  [30,1292958570],[42,735529435],[46,431450034],[50,445992139],[51,4229748021],[54,3382797051],
+ [67,3940185833],[69,2637293877],
  [71,267086188],[72,1692535997],[74,784192230],[79,1182635220],[83,406663187],[86,3728804385],[89,3455721928],
  [95,462338663],[99,3152048766],[100,1799003219],[101,2615967010],[103,340270204],[104,3339885904],[112,4026314660],[118,3096637395],[120,1718407992],
- [121,1582349971],[122,1992403539],[123,3198738449],[124,3443513559],[125,1530288699],[126,3995867285],[127,3227412983],
- [129,2965774416],[131,548913537],[133,2464303366]
+ [121,1582349971],[122,1992403539],[123,3198738449],[124,3443513559],[125,1530288699],[126,3995867285],
+ [129,2965774416],[131,548913537],[132,929148387],[133,2464303366]
 ]);
 
 function fingerprint(block:Uint8Array){
@@ -110,6 +112,13 @@ export function canSuspendActivity(runtime:ScmRuntime){
  const game=runtime.game;
  if(game.pads.playerSafe[0]||game.cutscene.running||game.menus.numInUse||
     game.playerInfo.controlsCrane||runtime.hasNamedThread('POOL2'))return false;
+ // CAMERA +2761..2778 hands the camera to a group member. The omitted
+ // stream holds CJ’s film count in local 10 until +3017, +3200 or +3349.
+ for(const {thread:t} of runtime.active){
+  if(!t.isExternal||t.name!=='CAMERA'||t.scriptSpace.length!==3748)continue;
+  const phase=t.locals.getInt32(2*4,true);
+  if(phase>=5&&phase<=7&&fingerprint(t.scriptSpace)===1460360967)return false;
+ }
  if(!game.miniGameInProgress)return true;
  // JFUD restores phase 2 and control at +11519/+11547. Its minigame
  // flag remains set until shop exit (+10120), even after a paid meal.
@@ -175,7 +184,32 @@ export function restoreOddJobScripts(runtime:ScmRuntime,script:string,oddJob:1|2
 }
 
 /** Keep the streamed file's own labels and address globals through web MAIN. */
-export function androidStreamedOrders(bytes:Uint8Array):MissionOrderRules|undefined{
+export function androidStreamedOrders(bytes:Uint8Array,touch=false):MissionOrderRules|undefined{
+ // GYMBIKE +2733/+2786 and GYMTREAD +2257 sample widget 164. Both
+ // use its value before clamping power. Keep the web Sprint keys live.
+ const bike=touch&&bytes.length===6341&&fingerprint(bytes)===867067153;
+ if(bike||touch&&bytes.length===5909&&fingerprint(bytes)===800254284){
+  const circle=new GymCircle(bike?'bike':'treadmill');
+  const rules=new Map<number,Adjustment>();
+  rules.set(bike?2569:2157,()=>circle.reset());
+  rules.set(bike?2816:2259,t=>{
+   if(!t.host?.game)return;
+   t.host.game.pads.gymCircle=circle;
+   const level=t.readInt({type:2,value:bike?34872:35000});
+   const {power,released}=circle.step(level,(t.timeStep??0)/50);
+   const meter={type:3 as const,value:bike?14:17};
+   let current=t.readFloat(meter);
+   if(bike&&released&&!t.readInt({type:3,value:22}))current+=t.readFloat({type:3,value:16});
+   t.writeFloat(meter,current+(bike?power:power*2));
+  });
+  if(!bike){
+   // Android +2137 starts the treadmill empty. At +3354 the runner
+   // cannot fall until the first positive power tick (web g7344).
+   rules.set(2147,(_,i)=>{i.parameters[1].value=0;});
+   rules.set(3303,(t,i)=>{if(!t.readInt({type:2,value:7344}))i.parameters[0].value=-1;});
+  }
+  return rules;
+ }
  // Ryder's tutorial allowances. Keep the original progress checks, cash
  // snapshot and branch targets. Android compares and grants the same sum
  // at BARB +3134/+3149 and JFUD +1751/+1765, independent of item prices.
@@ -256,6 +290,20 @@ function schoolVelocityChanged(t:ScmThread,i:ScmInstruction,handle:number,first:
 function offerCancel(t:ScmThread){if(t.host?.game)t.host.game.pads.sideMission='cancel';}
 /** Touch-only changes to threads in MAIN. The entry can also be a saved instruction pointer. */
 export function androidMainOrders(space:Uint8Array,entry:number):MissionOrderRules|undefined{
+ // IMPEXPM, Android MAIN +136081…+136263. The crane is idle during
+ // delivery. The camera waits for both five seconds and widget 69's
+ // release, then restores the crane before the fade.
+ if(entry>=120447&&entry<135358&&fingerprint(space.subarray(120447,135358))===2171407566){
+  return new Map<number,Adjustment>([
+   [123945,(t,i)=>world(t,i,'enableCraneControls')(false,false,false)],
+   [124001,(_,i)=>{i.parameters[0].value=1;}],
+   [124013,t=>{if(t.host?.game)t.host.game.pads.exportConfirmation=true;}],
+   [124111,(t,i)=>{
+    world(t,i,'enableCraneControls')(true,true,true);
+    if(t.host?.game)t.host.game.pads.exportConfirmation=false;
+   }],
+  ]);
+ }
  // Android MOB_SF +195864 offers call 32 after passing Driving School.
  // Keep the existing school and one-shot checks, skipping only the
  // desktop prerequisite to have bought Verdant Meadows.
@@ -296,13 +344,15 @@ const cancelChecks=new Map([
  [118,[1565,1681]],[121,[964]],[122,[8305,11151]],[123,[6132,8500]],[124,[19074]],[125,[7980]],[126,[2128]],[127,[4132]],[131,[2923]]
 ]);
 
-// Positive Cross queries whose Android 08D0 branch skips a scripted scene.
+// Cross queries whose Android 08D0 branch skips a scripted scene.
 // SYND4 +8834 has identical outcomes. CASINO1's later checks are driving inputs.
 const sceneSkipChecks=new Map([
  [50,[5306,8081]], // DECON
  [54,[1653,1733]], // FARLIE4
  [59,[3936,8401,13841,17383,19078,28436]], // SYN2
  [61,[2829,2956,3083,3151,3322,6585,13583,13651]], // SYND4
+ [67,[2841]], // STEAL1
+ [69,[4599,4644,7323,9875,10370,12586,12899]], // STEAL4, including the release check at 4644
  [74,[9024]], // ZERO4
  [84,[3381]], // CASINO1
  [85,[5056,5206,5304,5484,5612,6938,7066,7148,7230,7358,7469,7591,7702,7824,
@@ -318,10 +368,10 @@ const sceneSkipChecks=new Map([
  [107,[4431,4604,4718,4909,5153,5259]], // GROVE2
 ]);
 function pollSceneSkip(_t:ScmThread,i:ScmInstruction){
- if(i.opcode!==0xe1||i.parameters[0].value!==0||i.parameters[1].value!==BUTTON.cross)return;
+ if((i.opcode&0x7fff)!==0xe1||i.parameters[0].value!==0||i.parameters[1].value!==BUTTON.cross)return;
  // Retain the original instruction end and use the ordinary Skip handler,
  // including compound IF guards and the touch button visibility check.
- i.name='IS_SKIP_CUTSCENE_BUTTON_PRESSED';i.opcode=scmOpcode(i.name);i.parameters=[];
+ i.name='IS_SKIP_CUTSCENE_BUTTON_PRESSED';i.opcode=(i.opcode&0x8000)|scmOpcode(i.name);i.parameters=[];
 }
 
 export function androidMissionOrders(id:number,block:Uint8Array,touch=false):MissionOrderRules|undefined{
@@ -373,16 +423,71 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
    i.name='WAIT';i.opcode=1;i.parameters=[{type:5,value:ms}];
   });
  }
+ if(id===127){
+  // PIMP can start another fare before its six-second desktop cleanup.
+  // Refill the open receipt in place instead of losing its handle.
+  rules.set(29344,(t,i)=>{
+   if(i.name!=='CREATE_MENU')return;
+   const game=t.host?.game;
+   if(t.locals.getInt32(34*4,true)===1&&game?.menus.menus[t.locals.getInt32(529*4,true)]?.title==='PIMP_70')i.opcode=0;
+   if(touch){
+    game?.onscreenTimer.clearClock(32984);
+    t.locals.setInt32(32*4,0,true);
+   }
+  });
+  if(touch){
+   // Android +30173..30397 shows widget 178 for five seconds before
+   // paying. Leave the original cleanup armed if death interrupts it.
+   rules.set(29615,(t,i)=>{
+    if(i.name!=='CSET_LVAR_FLOAT_TO_LVAR_INT')return;
+    if(t.locals.getInt32(32*4,true)<5000){
+     i.name='WAIT';i.opcode=1;i.parameters=[{type:4,value:0}];i.end=i.offset;
+     return;
+    }
+    t.host?.game?.menus.switchOff(t.locals.getInt32(529*4,true));
+    t.locals.setInt32(34*4,0,true);
+   });
+   rules.set(29735,(t,i)=>{if(i.name==='IF'){i.opcode=0;i.end=t.base+29809;}});
+  }
+ }
  // Mobile mission settings. Keep the desktop challenges on
  // their original thresholds, even if the player changes input mid-mission.
  if(touch)switch(id){
+  case 8:{ // POOL2
+   // Android +270 accumulates l192 continuously. The web script clears
+   // l183 on every unpressed frame for the keyboard and pad hold instead.
+   let elapsed=0;
+   rules.set(196,(t,i)=>{
+    if(i.name==='ADD_INT_LVAR_TO_INT_LVAR')elapsed=(elapsed+t.locals.getInt32(182*4,true))|0;
+   });
+   // Release widget 74 while placing or aiming (+7225, +8827, +12143).
+   // Keep the original latch, exits and return from the shooting view.
+   for(const at of [10284,11882,15168])rules.set(at,(t,i)=>{
+    const pads=t.host?.game?.pads;
+    if(!pads||i.name!=='IS_BUTTON_PRESSED'||t.readInt(i.parameters[0])!==0)return;
+    pads.poolQuit=true;
+    const released=pads.poolQuitReleased;pads.poolQuitReleased=false;
+    if(!released||elapsed<=1000||t.locals.getInt32(127*4,true)!==0)return;
+    t.locals.setInt32(183*4,elapsed,true);
+    elapsed=0;
+    t.updateCompareFlag(true,false);i.opcode=0;
+   });
+   break;
+  }
   case 11:literal('SET_CAR_FORWARD_SPEED',[8144,12344],1,10);break;
   case 15:literal('SET_CAR_HEALTH',[5862],1,2700);break;
   case 17:literal('SET_CAR_HEALTH',[3242,13044],1,1800);break;
+  case 18: // HOODS5 +3173..3199 starts Sweet with 110 health and rolls the initial delay once.
+   literal('SET_VAR_INT',[3284],1,110);
+   literal('GENERATE_RANDOM_INT_IN_RANGE',[3291],0,4500);
+   rules.set(3310,(t,i)=>{if(i.name==='DISPLAY_ONSCREEN_COUNTER_WITH_STRING')i.end=t.base+3345;});
+   break;
   case 19: // SWEET6 already cleared the stars just before awarding progress.
    rules.set(36094,(t,i)=>{if(i.name==='PLAYER_MADE_PROGRESS')i.end=t.base+36103;});
    break;
   case 20:literal('SET_VAR_INT',[1282],1,270000);break;
+  case 22: // CRASH1 +16577, +20895 and +20973. The empty placeholder and direct weapon grant stay unchanged.
+   literal('CREATE_PICKUP_WITH_AMMO',[16494,20812,20890],2,25);break;
   case 24: // Home Invasion clears the pursuit on arrival at the house.
    before(8370,'SET_POLICE_IGNORE_PLAYER','CLEAR_WANTED_LEVEL',{type:2,value:8});
    // GUNS118 and the Enter check are absent on Android. The delivery
@@ -461,6 +566,39 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
    });
    break;
   }
+  case 67: // STEAL1, Android +679, +4243, +4281 and +7205
+   literal('SET_VAR_FLOAT',[679],1,30);
+   literal('IS_NUMBER_GREATER_THAN_FLOAT_VAR',[4247],0,30);
+   literal('IS_FLOAT_VAR_GREATER_THAN_NUMBER',[4285],1,24);
+   // Give CJ half a second to settle after returning from the garage
+   // preview. Fade up only after the script has restored his heading.
+   rules.set(7201,(t,i)=>{
+    if(i.name!=='SET_CHAR_HEADING')return;
+    SCM_GAME_COMMANDS.get(i.opcode)!(t,i.parameters,i,0);
+    i.name='WAIT';i.opcode=1;i.parameters=[{type:5,value:500}];
+   });
+   break;
+  case 69: // STEAL4
+   // Android +4563 leaves Skip available in stage 6 of the dock briefing.
+   literal('IS_NUMBER_GREATER_THAN_INT_LVAR',[4563],0,7);
+   // The crane sequence goes directly to its stage switch at +5016.
+   // Omit the separate desktop Cross shortcut and its help prompt.
+   literal('GOSUB',[472],0,-5143);
+   rules.set(5349,(_,i)=>{if(i.name==='PRINT_HELP_FOREVER')i.opcode=0;});
+   break;
+  case 70: // STEAL5
+   // Android +1339 offers the first-use hint once, leaving other help
+   // alone when CJ is outside the car or the tutorial has already run.
+   rules.set(1339,(t,i)=>{
+    if(i.name==='GOTO_IF_FALSE'&&(!t.condition||t.locals.getInt32(47*4,true))){
+     i.opcode=0;i.end=t.base+1379;
+    }
+   });
+   // Android +5489 accepts widget 68 on release alongside Circle.
+   rules.set(5481,(t,i)=>{
+    if(i.name==='IS_BUTTON_PRESSED'&&t.host?.game)t.host.game.pads.stinger=true;
+   });
+   break;
   case 71:{ // DSKOOL
    literal('DO_FADE',[1713],0,1000);
    literal('DO_FADE',[3304,3661],0,150);
@@ -762,10 +900,42 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
    break;
   case 127:cancelDelay(37316,'GET_CONTROLLER_MODE',37455);break; // Replaces the desktop release loop
   case 129:literal('SET_VAR_INT',[137],1,360000);break; // Kickstart
+  case 131: // BCOUR, Android +11014..11306
+   // Show the three bonuses in the passive menu for five seconds. The
+   // extra second before the next round starts on the actual release tick.
+   rules.set(11187,(t,i)=>{
+    if(i.name!=='IF'||t.locals.getInt32(868*4,true))return;
+    if(t.locals.getInt32(32*4,true)<5000){
+     i.name='WAIT';i.opcode=1;i.parameters=[{type:4,value:0}];i.end=i.offset;
+    }else{
+     t.locals.setInt32(32*4,0,true);
+     i.name='DELETE_MENU';i.opcode=scmOpcode(i.name);i.parameters=[{type:3,value:863}];
+     i.end=t.base+11206; // Enable Cross.
+    }
+   });
+   // All three cities advance immediately after the last round.
+   literal('IS_INT_LVAR_GREATER_THAN_NUMBER',[11235,11284,11333],1,-1);
+   literal('IS_INT_LVAR_GREATER_THAN_NUMBER',[11364],1,1000);
+   // The old menu id can now belong to another script. Only an
+   // interruption while the bonus is visible needs to close it.
+   for(const at of [11250,11299,11348,11379,11444,16329])rules.set(at,(t,i)=>{
+    if(i.name!=='DELETE_MENU')return;
+    if(at===16329&&t.locals.getInt32(866*4,true)===1&&!t.locals.getInt32(868*4,true))return;
+    i.opcode=0;
+   });
+   break;
+  case 132:
+   // MTBIKER +11790..11985 chooses the opponents' speed from the count
+   // of riders ahead. Web has already added one for the displayed place.
+   literal('IS_NUMBER_GREATER_OR_EQUAL_TO_INT_LVAR',[12028],0,3);
+   literal('IS_INT_LVAR_GREATER_THAN_NUMBER',[12113],1,3);
+   literal('IS_NUMBER_GREATER_THAN_INT_LVAR',[12120],0,5);
+   literal('IS_INT_LVAR_EQUAL_TO_NUMBER',[12205],1,7);break;
   case 133: // Stunt challenge, intro deadline, both start paths and checkpoint bonus
    literal('ADD_VAL_TO_INT_VAR',[324],1,1500);
    literal('SET_VAR_INT',[450,580],1,16000);
-   literal('ADD_VAL_TO_INT_VAR',[1115],1,15000);break;
+   literal('ADD_VAL_TO_INT_VAR',[1115],1,15000);
+   literal('PRINT_WITH_NUMBER_NOW',[1123],1,15);break;
  }
  switch(id){
   // INTRO, the two motel recoveries and roof in LA1FIN1, and WUZI4's
@@ -820,6 +990,10 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
    literal('SET_CHAR_HEALTH',[7096],1,500);
    literal('SET_CHAR_HEALTH',[12713],1,50);break;
   case 113: // SHRANGE
+   // +10569 and +10637 clear each loaner before restoring its slot.
+   // Reversing these deletes CJ’s own shotgun or carries over range ammo.
+   literal('REMOVE_WEAPON_FROM_CHAR',[10547],1,25);
+   literal('REMOVE_WEAPON_FROM_CHAR',[10615],1,28);
    literal('SET_CHAR_ACCURACY',[3278],1,85);
    literal('SET_CHAR_ACCURACY',[5170,5193],1,75);
    literal('SET_CHAR_ACCURACY',[11596,12641],1,80);break;

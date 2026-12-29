@@ -9,7 +9,7 @@ body.gameplay-cursor-hidden,body.gameplay-cursor-hidden *{cursor:none!important}
 #app,.world{width:100vw;height:100dvh;display:block}.world{outline:none;position:absolute;inset:0;touch-action:none}
 .game-ui{position:absolute;inset:0;pointer-events:none;overflow:hidden;user-select:none}
 .status{position:absolute;right:4.6%;top:4.3%;display:flex;align-items:flex-start;gap:16px;font-family:Impact,'Arial Narrow',sans-serif;text-align:right;filter:drop-shadow(2px 2px 0 #111)}
-.status-numbers{display:flex;flex-direction:column;align-items:flex-end}/* CHud::DrawClock and DrawMoney: pricedown, edge 2 in black; light gray clock, green money or red debt. */.game-time{font-size:29px;letter-spacing:2px;line-height:1.1;color:rgb(225,225,225);-webkit-text-stroke:2px #000;paint-order:stroke fill}.cash{font-size:31px;letter-spacing:1px;color:rgb(54,104,44);-webkit-text-stroke:2px #000;paint-order:stroke fill;margin-top:6px}.cash.negative{color:rgb(180,25,29)}.bars{display:flex;gap:5px;margin-top:7px}/* CSprite2d::DrawBarChart: the colour, half of it behind, and a black border; HUD red health, light gray armour. */.health-bar{height:13px;border:3px solid #000;width:78px;background:rgb(90,12,14)}.health-bar i{display:block;width:100%;height:100%;background:rgb(180,25,29)}.breath-bar{height:13px;border:3px solid #000;width:78px;background:rgb(86,101,120)}.breath-bar i{display:block;width:100%;height:100%;background:rgb(172,203,241)}.armour-bar{height:13px;border:3px solid #000;width:78px;background:rgb(112,112,112)}.armour-bar i{display:block;width:0;height:100%;background:rgb(225,225,225)}.weapon{width:55px;height:67px;margin-top:1px}
+.status-numbers{display:flex;flex-direction:column;align-items:flex-end}/* CHud::DrawClock and DrawMoney: pricedown, edge 2 in black; light gray clock, green money or red debt. */.game-time{font-size:29px;letter-spacing:2px;line-height:1.1;color:rgb(225,225,225);-webkit-text-stroke:2px #000;paint-order:stroke fill}.cash{font-size:31px;letter-spacing:1px;color:rgb(54,104,44);-webkit-text-stroke:2px #000;paint-order:stroke fill;margin-top:6px}.cash.negative{color:rgb(180,25,29)}.bars{display:flex;flex-direction:column-reverse;align-items:flex-end;gap:2px;margin-top:7px}/* CSprite2d::DrawBarChart: the colour, half of it behind, and a black border; HUD red health, light gray armour. */.health-bar{height:13px;border:3px solid #000;width:78px;background:rgb(90,12,14)}.health-bar i{display:block;width:100%;height:100%;background:rgb(180,25,29)}.breath-bar{height:13px;border:3px solid #000;width:137px;background:rgb(86,101,120)}.breath-bar i{display:block;width:100%;height:100%;background:rgb(172,203,241)}.armour-bar{height:13px;border:3px solid #000;width:78px;background:rgb(112,112,112)}.armour-bar i{display:block;width:0;height:100%;background:rgb(225,225,225)}.weapon{width:55px;height:67px;margin-top:1px}
 
 .screen-fade{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;z-index:1}
 /* DoFade covers CHud::Draw. The script chooses which pass draws its subtitle.
@@ -330,6 +330,11 @@ body.gameplay-cursor-hidden,body.gameplay-cursor-hidden *{cursor:none!important}
 
 
 .wanted-status{position:absolute;right:28px;top:175px;text-align:right;color:#f4da78;text-shadow:1px 2px 2px #000;pointer-events:none}.wanted-stars{display:block;letter-spacing:3px;font-size:25px}.wanted-stars b{font-weight:inherit;color:#f4da78}.wanted-stars i{font-style:normal;color:#1b1b1b;-webkit-text-stroke:1px #6d6d6d}.wanted-status small{display:block;color:#eee8d3;font:11px/1.6 sans-serif}.wanted-status.searching .wanted-stars{color:#b4c8df}.wanted-status[hidden]{display:none}
+/* Android CWidgetPlayerInfo draws from right to left. Parole uses 80% of HUD gold. */
+.wanted-status.mobile .wanted-stars{display:flex;flex-direction:row-reverse}
+.wanted-status.mobile .wanted-stars b{color:rgb(144,98,16)}
+.wanted-status.mobile .wanted-stars em,.wanted-status.mobile .wanted-stars i{font-style:normal;color:rgba(0,0,0,.7);-webkit-text-stroke:0}
+.wanted-status.mobile .wanted-stars em.lit{color:rgb(115,78,12)}
 
 .paused .wanted-status{visibility:hidden}
 /* The pause menu covers the HUD: the radar goes too (the map cannot open while paused), or on a phone, where it stands
@@ -393,6 +398,12 @@ html.touch{touch-action:pan-x pan-y}.touch .game-ui{-webkit-user-select:none;-we
  top:min(var(--stick-y),100% - env(safe-area-inset-bottom,0px) - var(--stick-edge));
  width:calc(var(--stick-r) * 2 + 16px);height:calc(var(--stick-r) * 2 + 16px);margin:calc(-8px - var(--stick-r)) 0 0 calc(-8px - var(--stick-r));border-radius:50%;background:#0003;border:2px solid #fff6;pointer-events:none}
 .touch-stick[hidden]{display:none}
+.touch-gym-circle{position:absolute;pointer-events:auto;touch-action:none;box-sizing:border-box;
+ left:calc(env(safe-area-inset-left,0px) + var(--gym-x) - var(--gym-r));
+ top:calc(env(safe-area-inset-top,0px) + var(--gym-y) - var(--gym-r));
+ width:calc(2 * var(--gym-r));aspect-ratio:1;--stick-r:calc(.65 * var(--gym-r));
+ border-radius:50%;background:#0003;border:2px solid #fff8}
+.touch-controls.keys .touch-gym-circle,.touch-gym-circle[hidden]{display:none}
 .touch-stick-guide{display:none;position:absolute;pointer-events:none;box-sizing:border-box;
  width:min(24vmin,38%,112px);aspect-ratio:1;border-radius:50%;border:2px solid #fffc;
  left:calc(env(safe-area-inset-left,0px) + min(26vmin,38%));top:calc((100% - env(safe-area-inset-bottom,0px)) * .50);
@@ -424,6 +435,8 @@ html.touch{touch-action:pan-x pan-y}.touch .game-ui{-webkit-user-select:none;-we
  --anchor-y:calc(var(--y,0) / 448 * var(--touch-safe-h) - var(--d) / 2);
  left:calc(env(safe-area-inset-left,0px) + var(--pad-x,var(--anchor-x)));
  top:calc(env(safe-area-inset-top,0px) + var(--pad-y,var(--anchor-y)))}
+/* Widget 69 shares the left edge with Pause. Keep both hit targets clear. */
+.touch-buttons .export-confirm{top:max(calc(env(safe-area-inset-top,0px) + var(--anchor-y)),calc(var(--touch-radar-top) + var(--touch-radar) + 60px))}
 .touch-buttons :is(.reply-yes,.reply-no){--cx:calc(var(--x,0) / 640 * var(--touch-safe-w))}
 .touch-button{pointer-events:auto;touch-action:none;width:var(--touch-b);height:var(--touch-b);border-radius:50%;border:2px solid #ffffff6e;background:#00000052;color:#fffffff0;font:600 clamp(10px,3vmin,12px)/1 system-ui,sans-serif;text-shadow:0 1px 2px #000;padding:0;display:grid;place-items:center;-webkit-tap-highlight-color:transparent}
 .touch-button>svg{width:56%;height:56%;fill:currentColor;filter:drop-shadow(0 1px 1px #000a)}
@@ -482,6 +495,17 @@ html.touch{touch-action:pan-x pan-y}.touch .game-ui{-webkit-user-select:none;-we
 .touch-steering-choice{position:absolute;left:var(--touch-radar-left);top:calc(var(--touch-radar-top) + var(--touch-radar) + 60px);padding:10px;border-radius:12px;background:#0b110ce6;border:1px solid #ffffff40;text-align:center;pointer-events:auto;width:max-content;max-width:calc(var(--touch-safe-w) - 24px)}
 .touch-steering-choice[hidden]{display:none}.touch-steering-choice p{margin:0 0 8px;font:600 15px/1.3 system-ui,sans-serif;color:#ede8d3}
 .touch-steering-choice div{display:flex;gap:6px;justify-content:center;flex-wrap:wrap}.touch-steering-choice .touch-button.small{height:42px;border-radius:21px;padding:0 12px;font-size:14px}
+/* On a short phone keep the first steering choice between Pause and
+   the drive-by or package throw controls, including their touch area. */
+@media (orientation:landscape) and (max-height:460px){
+ .touch-steering-choice:not([hidden]){display:flex;align-items:center;gap:8px;padding:2px 6px;top:calc(var(--touch-radar-top) + var(--touch-radar) + 56px)}
+ .touch-steering-choice p{width:86px;margin:0;font-size:13px;line-height:1.1;text-wrap:balance}
+}
+@media (orientation:landscape) and ((max-height:319px) or (max-width:475px)){
+ .touch-steering-choice:not([hidden]){flex-direction:column;gap:1px;left:calc(var(--touch-radar-left) + 102px);top:calc(var(--touch-radar-top) + var(--touch-radar) + 2px)}
+ .touch-steering-choice p{width:auto}
+ .touch-steering-choice .touch-button.small{padding-inline:9px}
+}
 @media (orientation:portrait){
  .touch-steering-choice{left:calc(env(safe-area-inset-left,0px) + var(--touch-safe-w) / 2);top:43%;transform:translate(-50%,-50%)}
 }
@@ -505,12 +529,23 @@ html.touch{touch-action:pan-x pan-y}.touch .game-ui{-webkit-user-select:none;-we
 /* On a touch screen the key hints and the desktop-only readouts give way to the controls, and the HUD text the
  * original sets in the bottom right corner (area and vehicle names, the mission title and timers) moves left of the buttons. */
 .touch .onboarding{display:none}
+/* Android clock (0x35068c) and armour (0x350e4c) use HUD white. RenderBreathBar
+   (0x350ff4) supplies its own blue. DrawBarChart halves each channel. */
+.touch .game-time{color:#fff}
+.touch .armour-bar{background:rgb(127,127,127)}
+.touch .armour-bar i{background:#fff}
+.touch .breath-bar{background:rgb(68,81,96)}
+.touch .breath-bar i{background:rgb(137,162,192)}
 /* Edge to edge on a notched phone (viewport-fit=cover): the HUD's text and the menus keep out of the safe-area insets. */
 .touch .status{right:max(4.6%,calc(env(safe-area-inset-right) + 10px));top:max(4.3%,calc(env(safe-area-inset-top) + 6px))}
-.touch .wanted-status,.touch .weapon-readout{right:calc(28px + env(safe-area-inset-right))}
-.touch .wanted-status{top:calc(var(--status-bottom,175px) + 6px)}
+.touch .weapon-readout{right:calc(28px + env(safe-area-inset-right))}
+.touch .wanted-status{--stars-right:calc(28px + env(safe-area-inset-right));right:var(--stars-right);top:calc(var(--status-bottom,175px) + 6px)}
 /* In a vehicle the port's horn stands at the right edge under the status: the stars end left of it. */
-.touch .game-ui.in-vehicle .wanted-status{right:calc(env(safe-area-inset-right,0px) + 54 / 640 * var(--touch-safe-w))}
+.touch .game-ui.in-vehicle .wanted-status{--stars-right:calc(env(safe-area-inset-right,0px) + 54 / 640 * var(--touch-safe-w))}
+/* Mission timers share this row. Fit six stars between the timer's 12px
+   gutter and the horn, including the spacing after each glyph. */
+.touch .mission-timers:not([hidden]) ~ .wanted-status .wanted-stars{
+ font-size:clamp(14px,calc((var(--touch-cluster) - var(--stars-right)) / 6.6),25px);letter-spacing:.06em}
 /* The trip skip's icon is a button over the touch layer. */
 /* Flying, the instruments' one line hangs under the clock, money and bars, centred in the room between the pause and
  * camera buttons and the cluster. */

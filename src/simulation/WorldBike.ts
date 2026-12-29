@@ -1,3 +1,4 @@
+import {stepCheatFlight} from './nativeCheatFlight';
 import {nativeForceVelocityDelta} from './nativeSpring';
 import {BIKE_KNOCK_OFF,type BikeKnockOffMode} from '../engine/bikeKnockOffMode';
 import {nativeSeatPosition} from '../vehicle/nativeSeatPosition';
@@ -64,7 +65,7 @@ import {stepBikeWheelRoll,type BikeWheelRoll} from './bikeWheelRoll';
 import {stepWheelAnimation} from './nativeWheelAnimation';
 import {bindNativeCarLod} from '../render/nativeCarLod';
 import RAPIER from '@dimforge/rapier3d-compat';
-import {carriedByRecording,takeDetachedVehicleStep,syncFrozenVehicle,vehicleLinearVelocity,vehicleAngularVelocity} from './nativeFrozenVehicle';
+import {carriedByRecording,takeDetachedVehicleStep,syncFrozenVehicle,vehicleLinearVelocity,vehicleAngularVelocity,clearVehicleTeleportMotion} from './nativeFrozenVehicle';
 import {recordAttachmentImpact,type AttachmentImpact} from './vehicleAttachmentRelease';
 import {usesRecordingMotion} from './recordingBody';
 import {skidmarkContact} from './skidmarkContact';
@@ -360,6 +361,14 @@ export class WorldBike extends DrivableVehicle {
  /** Pedal bikes have solid wheel colliders below the model bounds.
   * Scripted floor placements must clear the same tyres as recorded travel. */
  get baseOffset(){return this.motorbike?-this.assets.collision.bounds.min[2]:this.roadClearance;}
+ /** CBike::SetupSuspensionLines (Android 0x6b57d0) extends the collision
+  * bounds to the first line's end before a script reads the model lift. */
+ get scriptBaseOffset(){
+  // The quad uses automobile suspension. BMX shares the two-wheeled bike setup.
+  if(this.quad)return Math.max(this.baseOffset,-this.quadSuspension().frontLeft.end.z);
+  const front=this.suspensionLines[0]??this.bicycleRays[0];
+  return front?Math.max(this.baseOffset,Math.fround(front.length-front.z)):this.baseOffset;
+ }
  private canUseGhostRoad(){
   return (this.missionCar||this.sim.scriptDriverActive?.(this)===true)&&!this.playersVehicle&&!this.frozen&&!this.wrecked&&!this.carriedByRope&&this.recordingSlot<0&&this.body.isDynamic();
  }
@@ -518,7 +527,7 @@ export class WorldBike extends DrivableVehicle {
  /** CVehicleModelInfo's detail switch: chassis_vlo stands in for the full model only past the LOD distance. */
  private lod?:ReturnType<typeof bindNativeCarLod>;
  /** The camera's squared distance this frame, which picks the bike's detail (as for cars). */
- setViewDistance(distanceSquared:number,generationMultiplier:number){return this.lod?.update(distanceSquared,generationMultiplier);}
+ setViewDistance(distanceSquared:number,generationMultiplier:number){return this.lod?.update(distanceSquared,generationMultiplier,this.quad&&CHEATS.isActive('invisibleCar'));}
  constructor(private sim:Simulation,scene:Scene,readonly assets:NativeBikeAssets,position:{x:number;y:number;z:number},heading=0,private readonly road?:RoadMaterials){
   super();
   requireAsset(PLAYABLE_BIKES[assets.vehicle.id]&&assets.collision,'Unresolved bike resources.');
@@ -1235,6 +1244,10 @@ export class WorldBike extends DrivableVehicle {
   if(quadPhysics){
    const wheelSteer=this.driveQuad(dt,steerAngle,player,this.brake||!!input.disabled||this.parkingBrake,burnout,sources);
    this.steer=lock>0?-wheelSteer/lock:0;
+   if(this.sim.cheatFlight){
+    const status=this.scriptStatus??(player?0:hasDriver?3:4),airborne=Object.values(this.quadDrive!.compression).every(n=>n===1);
+    stepCheatFlight(this.sim.cheatFlight,this,dt,'car',status,airborne,input.disabled);
+   }
    want=this.speed();
   }
   // CPhysical::ApplySpeed: an abandoned bike lying on its side (|up.z| < 0.707) that is all but still (move speed
@@ -1731,7 +1744,8 @@ export class WorldBike extends DrivableVehicle {
  place(position:{x:number;y:number;z:number},rotation:{x:number;y:number;z:number;w:number}){
   const body=this.body;
   this.resetAfterTeleport();
-  body.setTranslation(position,false);body.setRotation(rotation,false);body.setLinvel({x:0,y:0,z:0},false);body.setAngvel({x:0,y:0,z:0},false);
+  body.setTranslation(position,false);body.setRotation(rotation,false);
+  clearVehicleTeleportMotion(body,false);
   this.settleAfterPlacement();
  }
  private settleAfterPlacement(){

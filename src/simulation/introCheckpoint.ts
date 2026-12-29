@@ -1,7 +1,11 @@
+import {capturePedRelationships,restorePedRelationships,validPedRelationships} from './relationshipCheckpoint';
 import {STAT_CITY_UNLOCKED,STAT_MISSION_ATTEMPTS,STAT_MISSIONS_PASSED,STAT_PROGRESS_MADE,STAT_RESPECT_MISSION} from '../engine/ScmGameState';
 import {BLIP_CONTACT_POINT,BLIP_COORD,BLIP_DISPLAY_BLIPONLY,BLIP_DISPLAY_BOTH} from '../engine/ScmRadar';
 import type {ScmRuntime} from '../engine/ScmRuntime';
 import {requireAsset} from '../assets/binary';
+import {GENERATE_ALWAYS} from '../engine/ScmCarGenerators';
+import {MAXIMUM_CHAOS} from './nativeWanted';
+import {compactPathSwitches,readPathSwitches,restorePathSwitches} from './pathCheckpoint';
 import {parkedSwitches,readParkedSwitches} from './parkedCarCheckpoint';
 import {pendingPhoneAge,restorePhoneTimer} from './phoneCheckpoint';
 import {captureTerritory,readTerritory,restoreTerritory,restoreTerritoryIncome,type TerritoryCheckpoint} from './territoryCheckpoint';
@@ -31,11 +35,16 @@ const flagNames=Object.keys(OPENING_FLAGS) as (keyof typeof OPENING_FLAGS)[];
 export interface IntroCheckpoint {
  flags?:OpeningFlag[];
  swimmingLesson?:number;
+ maximumWantedLevel?:5|6;
  ogLocDrive?:1|2;
+ denise?:{rating:number;progress:number;carHelp:boolean};
+ oysterDates?:[rating:number,progress:number][];
  lowriderRace?:{position:number;seconds:number};
  stage?:1|2|3|4|5|6|7|8|9|10|11|12|13|14;
  attempts?:number;
  lastPassed?:string;
+ pedRelationships?:ReturnType<typeof capturePedRelationships>;
+ nodeSwitches?:ReturnType<typeof readPathSwitches>;
  parked?:ReturnType<typeof parkedSwitches>;
  phoneTimerAge?:number;
  missionPassedAge?:number;
@@ -110,7 +119,7 @@ export function hasIntroStoryProgress(runtime:ScmRuntime){
 
 export function readIntroCheckpoint(value:unknown):IntroCheckpoint|undefined{
  if(!value||typeof value!=='object')return;
- const {stage,ryder,smoke,loc,crash,attempts,lastPassed,ogLocDrive:drive,lowriderRace,tutorial,passes,progress,respect,flags,swimmingLesson,streetRespect,territory}=value as Partial<IntroCheckpoint>;
+ const {stage,ryder,smoke,loc,crash,attempts,lastPassed,ogLocDrive:drive,lowriderRace,denise,tutorial,passes,progress,respect,flags,swimmingLesson,streetRespect,territory}=value as Partial<IntroCheckpoint>;
  const completed=stage===undefined?1:stage;
  const turf=completed>=10?readTerritory(territory):undefined;
  if(completed>=10&&(!crash||!turf))return;
@@ -161,6 +170,29 @@ export function readIntroCheckpoint(value:unknown):IntroCheckpoint|undefined{
   ...(kept.length?{flags:kept}:{}),
   ...(ryder?{ryder}:{}),...(smoke?{smoke}:{}),...(loc?{loc}:{}),...(crash?{crash}:{}),
  };
+ // MAIN +3838 caps the opening region at four stars. A cheat can
+ // raise that cap before the story opens the next region.
+ const {maximumWantedLevel}=value as Partial<IntroCheckpoint>;
+ if(maximumWantedLevel===5||maximumWantedLevel===6)saved.maximumWantedLevel=maximumWantedLevel;
+ // GFINIT starts Denise at 15. GFAGNT can give her a negative rating
+ // even though the displayed relationship stat stops at zero.
+ if(crash&&denise){
+  const {rating,progress,carHelp}=denise;
+  const ended=rating===-100||rating===-999;
+  if((kept.includes('denisePending')||ended)&&Number.isInteger(rating)&&(ended||rating>=-99&&rating<=100)&&
+     Number.isInteger(progress)&&progress>=0&&progress<=100){
+   saved.denise={rating,progress,carHelp:carHelp===true};
+  }
+ }
+ const {oysterDates,pedRelationships}=value as Partial<IntroCheckpoint>;
+ if(kept.includes('oystersAwarded')&&Array.isArray(oysterDates)&&oysterDates.length===4&&
+    oysterDates.every(row=>Array.isArray(row)&&row.length===2&&Number.isInteger(row[0])&&
+     (row[0]===-999||row[0]>=-100&&row[0]<=100)&&Number.isInteger(row[1])&&row[1]>=0&&row[1]<=100)){
+  saved.oysterDates=oysterDates.map(([rating,progress])=>[rating,progress]);
+ }
+ if(validPedRelationships(pedRelationships))saved.pedRelationships=structuredClone(pedRelationships);
+ const nodeSwitches=readPathSwitches((value as Partial<IntroCheckpoint>).nodeSwitches);
+ if(nodeSwitches)saved.nodeSwitches=nodeSwitches;
  const parked=readParkedSwitches((value as Partial<IntroCheckpoint>).parked);
  if(parked)saved.parked=parked;
  // Legacy slots lack both ages. A bad optional timer must not discard story progress.
@@ -196,6 +228,18 @@ export function captureIntroCheckpoint(runtime:ScmRuntime,scriptedSave:boolean,n
  // The short format cannot represent Wang Cars progression or the
  // modification shop unlock. Keep those in the full campaign snapshot.
  if(g.getInt32(544*4,true)>0||g.getInt32(1499*4,true)===1)return;
+ // GF_MEETING sets bits 1–4 for the optional partners. GFAGNT owns
+ // their home blips, rewards (21–24) and car hints (26–29). Keep these
+ // in one campaign snapshot. Denise has her own compact record.
+ const partners=g.getUint32(1624,true);
+ if(partners&(0x1e|(0x1e<<20)|(0x1e<<25)))return;
+ // GFAGNT records individual date outcomes and breakups separately from
+ // the rating. Keep them with the home marker so respawning it cannot
+ // double-count an active or lifetime relationship (stats 184 and 186).
+ if([185,187,188,189].some(id=>runtime.game.stats.get(id)>0))return;
+ // Missions 3–6 seed their arcade leaderboards on first use. Keep each
+ // switch with its score, level and initials arrays in the full save.
+ if([21416,21700,24636,25620].some(at=>at+4<=g.byteLength&&g.getInt32(at,true)===1))return;
  // Sweet's counter stops at nine. The two finale missions and the
  // Angel Pine contact have separate counters. Never roll a later save
  // back to the first Catalina contact.
@@ -205,14 +249,26 @@ export function captureIntroCheckpoint(runtime:ScmRuntime,scriptedSave:boolean,n
     g.getInt32(1964,true)!==0||g.getInt32(1968,true)!==0||runtime.game.stats.get(STAT_CITY_UNLOCKED)!==1))return;
  const stage=intro===2&&sweet>=0&&sweet<=9?2+sweet+finale+badlands:sweet===0&&intro===1?1:undefined;
  if(stage===undefined||(race===1&&stage<9))return;
+ // The initial 6-star/9200 pair precedes MAIN. Only a level set
+ // through CWanted matches the table used to reconstruct its limit.
+ const {maximumWantedLevel,maximumChaosLevel}=runtime.game;
  const stats=runtime.game.stats;
  const flags:OpeningFlag[]=flagNames.filter(key=>g.getInt32(OPENING_FLAGS[key],true)===1);
  // CRASH_1 sets one pending event bit. Other events share this word.
  if(g.getUint32(1624,true)&1)flags.push('denisePending');
- return readIntroCheckpoint({flags,parked:parkedSwitches(runtime.game.carGenerators,nowMs),
+ return readIntroCheckpoint({flags,pedRelationships:capturePedRelationships(runtime),nodeSwitches:compactPathSwitches(runtime),parked:parkedSwitches(runtime.game.carGenerators,nowMs),
   phoneTimerAge:nowMs===undefined?undefined:pendingPhoneAge(g,nowMs),
   missionPassedAge:nowMs===undefined?undefined:runtime.game.missionPassedAge(nowMs),
+  maximumWantedLevel:maximumChaosLevel===MAXIMUM_CHAOS[maximumWantedLevel]?maximumWantedLevel:undefined,
   swimmingLesson:g.getInt32(248*4,true),attempts:stats.get(STAT_MISSION_ATTEMPTS),lastPassed:runtime.game.missionPassedKey,
+  oysterDates:flags.includes('oystersAwarded')?[0,1,2,3].map(i=>{
+   // GF_DATE can award points above 100. GFAGNT 150899 caps that bonus
+   // while syncing the stat, but a compact load skips the active date.
+   const rating=g.getInt32(1440+4*i,true);
+   return rating>100?[100,100]:[rating,stats.get(253+i)];
+  }):undefined,
+  denise:{rating:g.getInt32(1436,true),progress:stats.get(252),
+   carHelp:!!(g.getUint32(1624,true)&(1<<25))},
   lowriderRace:{position:g.getInt32(LOWRIDER_POSITION,true),seconds:g.getInt32(LOWRIDER_TIME,true)},
   ogLocDrive:g.getInt32(OG_LOC_DRIVE,true),crash:crash||undefined,streetRespect:stats.get(68),
   territory:stage>=10?captureTerritory(runtime,nextAttackMs):undefined,stage:stage===1?undefined:stage,ryder:ryder||undefined,smoke:smoke||undefined,loc:loc||undefined,
@@ -325,6 +381,7 @@ export function restoreIntroCheckpoint(runtime:ScmRuntime,saved:IntroCheckpoint,
  // otherwise send the player back to CJ's marker over INTROST's directions to Ryder.
  put(24,1);put(84,1);put(54,2);put(248,saved.swimmingLesson??0);
  put(65,saved.tutorial);put(448,Math.min(stage,2));put(452,Math.min(9,Math.max(0,stage-2)));put(458,Math.min(2,Math.max(0,stage-11)));
+ if(saved.maximumWantedLevel!==undefined)runtime.game.setMaximumWantedLevel(saved.maximumWantedLevel);
  if(saved.attempts!==undefined)stats.set(STAT_MISSION_ATTEMPTS,saved.attempts);
  runtime.game.missionPassedKey=saved.lastPassed;
  if(saved.missionPassedAge!==undefined)runtime.game.restoreMissionPassedAge(nowMs,saved.missionPassedAge);
@@ -338,6 +395,30 @@ export function restoreIntroCheckpoint(runtime:ScmRuntime,saved:IntroCheckpoint,
  for(const key of flags){
   if(key==='denisePending')g.setUint32(1624,g.getUint32(1624,true)|1,true);
   else g.setInt32(OPENING_FLAGS[key],1,true);
+ }
+ // COLLS +29687 (Android +29855) relaxes all six partners' requirements
+ // but changes just the four optional ratings, and only if nonpositive.
+ // Keep later dates and breakups. Older slots retained only the award bit.
+ if(flags.has('oystersAwarded')){
+  // GFAGNT +88874 (Android +95209) checks COLLS's last count when
+  // reviving an optional relationship. The award guard stops new polls.
+  g.setInt32(3192,50,true);
+  stats.set(225,1000);
+  for(let i=0;i<6;i++){
+   g.setInt32(1412+4*i,1,true);
+   g.setInt32(1460+4*i,-100,true);
+  }
+  for(let i=0;i<4;i++){
+   const at=1440+4*i,date=saved.oysterDates?.[i];
+   if(date){g.setInt32(at,date[0],true);stats.set(253+i,date[1]);}
+   else if(g.getInt32(at,true)<=0)g.setInt32(at,45,true);
+  }
+ }
+ // GFAGNT +90712 (Android +97047) chooses the HOMEGIRL car at 50%.
+ // Keep the relationship and one-time help without reviving an active date.
+ if(saved.denise){
+  g.setInt32(1436,saved.denise.rating,true);stats.set(252,saved.denise.progress);
+  if(saved.denise.carHelp)g.setUint32(1624,g.getUint32(1624,true)|(1<<25),true);
  }
  // MAIN creates new handles on every launch. Mirror HELP's REMOVE_PICKUP for
  // completed encounters, leaving both hospitals available until the first visit.
@@ -372,6 +453,8 @@ export function restoreIntroCheckpoint(runtime:ScmRuntime,saved:IntroCheckpoint,
  clear(439);clear(1717);
  const save=radar.setShortRangeCoordBlip(BLIP_CONTACT_POINT,at(886,904,922),BLIP_DISPLAY_BLIPONLY);
  radar.setSprite(save,35);put(1717,save);
+ restorePedRelationships(runtime,g,saved.pedRelationships);
+ restorePathSwitches(runtime,saved.nodeSwitches,0);
  for(const close of openingDoors)close();
  runtime.world?.switchEntryExit?.('CARLS',true);
  if(unlocks){
@@ -406,7 +489,6 @@ export function restoreIntroCheckpoint(runtime:ScmRuntime,saved:IntroCheckpoint,
    }
   }
   if(stage>=7){
-   runtime.world?.setRelationship?.(4,7,0);
    if(saved.ryder){
     put(453,saved.ryder);
     // GUNS1's cleanup reopens the house; INITIAL already switches its Boxville generator on.
@@ -447,9 +529,11 @@ export function restoreIntroCheckpoint(runtime:ScmRuntime,saved:IntroCheckpoint,
   }
  }else if(saved.tutorial===2)runtime.start(94414); // INTROST recreates INT once CJ goes outside.
  else contact(61770,439,465,443);
+ const prizes=new Map<number,number>();
  for(const [slot,model,count,owned,waitFar,remaining] of saved.parked??[]){
   const generator=runtime.game.carGenerators.generators[slot];
   if(!generator?.used||generator.iplId||generator.modelId!==model)continue;
+  if(count===GENERATE_ALWAYS&&owned===generator.playerHasAlreadyOwnedCar)prizes.set(slot,model);
   generator.generateCount=count;
   generator.playerHasAlreadyOwnedCar=owned;
   if(remaining!==undefined){
@@ -457,4 +541,11 @@ export function restoreIntroCheckpoint(runtime:ScmRuntime,saved:IntroCheckpoint,
    generator.waitUntilFarFromPlayer=!!waitFar;
   }
  }
+ // Older compact saves kept the stadium prizes without the progress guards.
+ // Only the four first wins enable these specific starter slots.
+ const won=(handle:number,model:number)=>prizes.get(g.getInt32(handle,true))===model;
+ if(won(11144,556)&&won(11148,494))g.setInt32(9300,1,true);
+ if(won(11152,424))g.setInt32(9304,1,true);
+ if(won(20752,504))g.setInt32(7764,1,true);
+ if(won(21100,573))g.setInt32(360,1,true);
 }

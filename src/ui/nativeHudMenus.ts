@@ -5,6 +5,7 @@ import {HUD_COLOURS,HUD_COLOUR_DARK_GRAY,HUD_COLOUR_GREEN,HUD_COLOUR_LIGHT_BLUE,
 type Rgb=readonly [number,number,number];
 export interface MenuDrawText {x:number;y:number;text:string;align:number;colour:Rgb;/** The column's width, which CFont shrinks the row's text to fit. */fit?:number;header?:boolean}
 export interface MenuDraw {
+ payout?:true;
  /** FrontEndMenuManager.DrawWindow: the box (black at 190), and its title in gothic, light grey less the window's dimming. */
  box?:{x:number;y:number;width:number;height:number;title?:string;titleColour:Rgb};
  texts:MenuDrawText[];
@@ -13,7 +14,7 @@ export interface MenuDraw {
 }
 /** `bright` is the current menu's (Process draws the others dimmed by 120). `text` is TheText.Get with the numbers
  * inserted, `carColour` the carcols colour table. */
-export function layoutMenu(menu:ScmMenu,bright:boolean,text:(key:string,first:number,second:number)=>string,carColour:(index:number)=>Rgb=()=>[0,0,0]):MenuDraw{
+export function layoutMenu(menu:ScmMenu,bright:boolean,text:(key:string,first:number,second:number)=>string,carColour:(index:number)=>Rgb=()=>[0,0,0],touchView?:{width:number;height:number}):MenuDraw{
  const draw:MenuDraw={texts:[],rects:[]};
  if(menu.type===MENU_TYPE_GRID){
   const cell=menu.widths[0],n=menu.numColumns;
@@ -26,9 +27,22 @@ export function layoutMenu(menu:ScmMenu,bright:boolean,text:(key:string,first:nu
   }
   return draw;
  }
- const dim=bright?0:120;let baseY=20;
+ // BCOUR +11033 and PIMP +30228: Android widget 178 shows just three payout rows.
+ // Keep the passive panel between the radar and cash in landscape,
+ // or below the gauges in portrait. Short phones only have space
+ // between the steering pad and pedals above the subtitle.
+ const payout=touchView&&!menu.interactive[0]&&(menu.title==='PIMP_70'||/^BCOU_8[012]$/.test(menu.title));
+ const plainCount=payout&&menu.title==='PIMP_70';
+ if(payout){
+  const portrait=touchView.height>touchView.width;
+  const y=portrait?(touchView.height<780?332:96):6;
+  draw.payout=true;
+  const column=touchView.height<780?99:150;
+  menu={...menu,title:'',headers:[],x:portrait?310-column:158,y,widths:portrait?[column,column]:menu.widths};
+ }
+ const dim=bright?0:120;let baseY=payout?10:20;
  if(menu.background){
-  let width=0,height=50;
+  let width=0,height=payout?20:50;
   for(let i=0;i<menu.numColumns;i++){width+=menu.widths[i];if(menu.headers[i]){height=70;baseY=40;}}
   width+=20;height+=menu.numRows*16;
   draw.box={x:menu.x,y:menu.y,width,height,title:menu.title?text(menu.title,-1,-1):undefined,titleColour:[225-dim,225-dim,225-dim]};
@@ -55,7 +69,9 @@ export function layoutMenu(menu:ScmMenu,bright:boolean,text:(key:string,first:nu
  for(let row=0;row<menu.numRows;row++){
   for(let column=0;column<menu.numColumns;column++){
    const key=menu.rowTitles[column][row];if(!key)continue;
-   draw.texts.push({x:columnX(column),y:menu.y+baseY,text:text(key,menu.numbers[column][row],menu.secondNumbers[column][row]),align:menu.alignment[column],colour:colour(row),fit:menu.widths[column]});
+   const n=menu.numbers[column][row];
+   const label=plainCount&&key==='PIMP_75'?String(n):text(key,n,menu.secondNumbers[column][row]);
+   draw.texts.push({x:columnX(column),y:menu.y+baseY,text:label,align:menu.alignment[column],colour:colour(row),fit:menu.widths[column]});
   }
   baseY+=16;
  }

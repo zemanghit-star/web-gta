@@ -68,11 +68,20 @@ export class NativeText {
  get(key:string){
   if(!key||key[0]===' ')return '';
   const hash=gxtKeyHash(key),touch=touchText&&controlNaming()==='touch'?touchText:undefined;
+  if(touch&&key==='GYM1_40')return 'Move your thumb in circles on the lower left control to pedal.';
+  if(touch&&key==='GYM1_42')return 'To run, move your thumb quickly around the lower left control in either direction.';
+  if(touch&&(key==='GYM1_41'||key==='GYM1_43'))return 'Tap ◀ or ▶ to change the level. Tap X to quit.';
   if(touch&&key==='TRAINS')return 'Tap NEXT STATION to skip to the next station.';
   if(touch&&naming.winch&&key==='WINCH_V')return 'Drag ~k~~PED_FIREWEAPON~ up or down to move the magnet close to a vehicle. Tap ~k~~PED_FIREWEAPON~ to release.';
   if(this.mission?.name==='RIOT4'&&key==='RM4_54'){
    if(touch)return 'Swipe the center of the screen to aim. Tap ~k~~PED_FIREWEAPON~ to shoot.';
    if(naming.pad)return 'Use the RIGHT STICK to aim. Press ~k~~PED_FIREWEAPON~ to fire.';
+  }
+  // DSKOOL chooses the mobile course when the mission starts. Connecting
+  // a controller or typing on a phone changes button names, not the course.
+  if(naming.touch&&this.mission?.name==='DS'){
+   if(key==='MEC_D2')return (this.mission.table.get(hash)??'').replace(/\b12\b/,'11');
+   if(key==='DS1_29'||key==='DS1_73')return (this.mission.table.get(hash)??'').replace(/\b5\b/,'3');
   }
   if(touch&&this.mission?.name==='BS'){
    if(key==='BS_C_1')return 'Build up speed, then double-tap and hold GAS to wheelie through the cones.';
@@ -100,13 +109,12 @@ export class NativeText {
   // The script font has no triangle glyphs for the touch menu's left and right arrows.
   if(touch&&this.mission){
    const table=this.mission.name;
+   if(table==='DS'&&key==='DS1_88')return 'Hold ~k~~VEHICLE_HANDBRAKE~ and steer left or right to start the burnout.';
    if(table==='DS'&&key==='DS1_33'){
     const control=naming.steering==='stick'?'Move the STICK up or down to adjust pitch.':
      naming.steering==='arrows'?'Use the ARROWS to control the roll.':'Use TILT to control the roll.';
     return 'Do a barrel roll and land upright. Release GAS in the air. '+control;
    }
-   if(table==='DS'&&(key==='DS1_29'||key==='DS1_73'))
-    return (this.mission.table.get(hash)??'').replace(/\b5\b/,'3');
    if(table==='BURGLAR'&&key==='BURG23')return 'Move close to the item to pick it up.';
    if(table==='BURGLAR'&&key==='BURG24')return 'Tap LOAD at the back of the truck to stow the item.';
    if(table==='RYDER1'&&key==='RYD1_93')return 'Tap ~k~~PED_DUCK~ to sneak quietly through the house.';
@@ -161,6 +169,9 @@ export class NativeText {
    }
   }
   if(naming.touch&&naming.jetpack&&this.mission?.name==='HEIST5'&&key==='HM5_20')return 'Drop the jetpack before using the gun.';
+  // Android combines movement and camera help in one box, without a separate ST4_H08.
+  if(touch&&this.mission?.name==='STEAL4'&&key==='ST4_H05')return 'Move the stick to steer the crane. Tap ~k~~CAMERA_CHANGE_VIEW_ALL_SITUATIONS~ to switch views.';
+  if(touch&&this.mission?.name==='STEAL5'&&key==='STE5_03')return 'Tap STINGER to drop a spike strip.';
   if(touch&&this.mission?.name==='BCOU'&&key==='BCOU_84')return 'Tap ◀ THROW or THROW ▶ to launch an item. Ride over a missed item to reclaim it.';
   if(touch&&this.mission?.name==='QUARRY'&&key==='QUAR_H1')return "Drag TIPPER down to raise the Dumper's loader or up to lower it.";
   // HEIST1 chooses the retry timer at mission start, even if a keyboard or pad takes over.
@@ -171,6 +182,10 @@ export class NativeText {
   }
   // The browser forklift uses vertical travel on the Lift widget.
   // Its pad axis is positive down, which raises the forks.
+  if(touch&&this.mission?.name==='POOL'){
+   if(key==='PL_H3')return 'Move the stick to aim. Tap ~k~~CAMERA_CHANGE_VIEW_ALL_SITUATIONS~ to change view.~N~Tap ~k~~PED_SPRINT~ to line up a shot. Tap the X to quit.';
+   if(key==='PL_H6')return 'Move the stick to position the cue ball.~N~Tap ~k~~PED_SPRINT~ to continue. Tap the X to quit.';
+  }
   if(touch&&this.mission?.name==='HEIST9'&&key==='HM9_24')return 'Double tap the center of the screen when falling to open the parachute.';
   if(this.mission?.name==='HEIST9'&&key==='HM9_53')return touch?'Drag LIFT down to lift the door.':'Hold ~k~~VEHICLE_TURRETUP~ to lift the door.';
   if(touch&&this.mission?.name==='RYDER2'&&key==='RY2_68')return 'Drag LIFT down to raise the forks or up to lower them.';
@@ -257,7 +272,7 @@ const TOUCH_MENU:Readonly<Record<string,string>>={GO_FORWARD:'▲',GO_BACK:'▼'
 /** How the HUD's text names controls: by the keys, the touch buttons (the steering as the settings give it, a script
  * menu's own while one is up), or a game controller's buttons while one is played; flying, by an aircraft's buttons.
  * A touch screen whose keyboard is being played (`keys`, a tablet's) names the keys. */
-interface ControlNaming{touch:boolean;steering:'stick'|'arrows'|'tilt';flying:boolean;winch?:boolean;loader?:boolean;bicycle?:boolean;vehicle?:boolean;jetpack?:boolean;swimming?:boolean;menu?:boolean;pad?:'playstation'|'xbox';keys?:boolean}
+interface ControlNaming{touch:boolean;steering:'stick'|'arrows'|'tilt';flying:boolean;winch?:boolean;loader?:boolean;bicycle?:boolean;vehicle?:boolean;crane?:boolean;jetpack?:boolean;swimming?:boolean;menu?:boolean;pad?:'playstation'|'xbox';keys?:boolean}
 let naming:ControlNaming={touch:false,steering:'stick',flying:false},controlNames=BROWSER_CONTROLS,touchNames=false;
 function rebuildControlNames(){
  const touch=naming.touch&&!naming.keys;
@@ -267,7 +282,7 @@ function rebuildControlNames(){
    ...naming.winch?{VEHICLE_TURRETUP:'D-PAD DOWN',VEHICLE_TURRETDOWN:'D-PAD UP'}:{}}
   :touch?{...BROWSER_CONTROLS,...TOUCH_CONTROLS,...TOUCH_STEERING[naming.steering],...naming.flying?TOUCH_FLYING:{},...naming.winch?{PED_FIREWEAPON:'WINCH'}:{},
    ...naming.swimming?{PED_FIREWEAPON:'DIVE',PED_SPRINT:'SWIM'}:{},
-   ...naming.bicycle&&!naming.flying?{VEHICLE_FIREWEAPON_ALT:'BUNNY HOP'}:{},...naming.vehicle?{VEHICLE_ENTER_EXIT:'EXIT'}:{},...naming.menu?TOUCH_MENU:{}}:BROWSER_CONTROLS;
+   ...naming.bicycle&&!naming.flying?{VEHICLE_FIREWEAPON_ALT:'BUNNY HOP'}:{},...naming.crane?{VEHICLE_ENTER_EXIT:'BACK'}:naming.vehicle?{VEHICLE_ENTER_EXIT:'EXIT'}:{},...naming.menu?TOUCH_MENU:{}}:BROWSER_CONTROLS;
 }
 /** Name the controls in HUD text by the touch buttons rather than the keys: the steering as the settings give it, and
  * the buttons an aircraft has while flying. Left out, the steering and the flying stay as they were; off, the keys

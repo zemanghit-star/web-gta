@@ -1,3 +1,8 @@
+import {NativeWanted} from '../src/simulation/nativeWanted';
+import {captureIntroCheckpoint,readIntroCheckpoint,restoreIntroCheckpoint} from '../src/simulation/introCheckpoint';
+import {readScmHeader} from '../src/assets/scm';
+import {ScmThread} from '../src/engine/ScmThread';
+import {BLIP_COORD,BLIP_CONTACT_POINT,BLIP_CAR,BLIP_CHAR,BLIP_OBJECT,BLIP_PICKUP,BLIP_SPOTLIGHT,BLIP_DISPLAY_BOTH} from '../src/engine/ScmRadar';
 import {expect,test} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {ScmVehiclePool} from '../src/simulation/ScmVehiclePool';
@@ -5,6 +10,8 @@ import {ScmRuntime} from '../src/engine/ScmRuntime';
 import {captureCampaign,restoreCampaign} from '../src/simulation/campaignCheckpoint';
 import {gangWeapons,randomGangWeapon,resetGangWeapons,setGangWeapons} from '../src/simulation/nativeGangWeapons';
 import {ENEX,EntryExitManager} from '../src/world/nativeEntryExits';
+import {Native3dMarkers} from '../src/world/native3dMarkers';
+import {HUD_COLOURS} from '../src/ui/nativeHudColours';
 import type {IplEntryExit} from '../src/assets/iplEntryExit';
 
 const file=new Uint8Array(readFileSync('public/play/world/files/scripts/main.scm'));
@@ -16,6 +23,45 @@ function setup(world?:Parameters<typeof ScmRuntime.load>[1]){
  main.name='MAIN';
  return {r,main,entry:header.entry,g:new DataView(r.scriptSpace.buffer)};
 }
+
+test.each([
+ [3,1448,2319,21416,21420,250000],[4,1638,2819,21700,21704,-10000],
+ [5,15794,17444,24636,8248,1000],[6,412,2062,25620,8568,1000],
+])('arcade mission %i keeps its high scores after an early manual save', (id,from,to,guard,top,initial)=>{
+ const a=setup(),{start,end}=readScmHeader(file).missions[id];
+ const code=file.slice(start,end),randomNames=id>=5;
+ let draws=0;
+ const run=(r:ScmRuntime,at:number,until:number)=>{
+  code.set([1,0,4,0],until);
+  const t=new ScmThread(code,at,0,new DataView(new ArrayBuffer(4096)),
+   {game:r.game,startScript(){},nextRandom:()=>draws++*1200},r.scriptSpace);
+  expect(t.run(0,1500)).toBe('waiting');
+  expect(t.ip).toBe(until+4);
+ };
+ for(const [offset,value] of [[260,3],[1792,2],[1808,3]])a.g.setInt32(offset,value,true);
+ for(const [stat,value] of [[147,6],[0,6],[224,17]])a.r.game.stats.set(stat,value);
+ expect(captureIntroCheckpoint(a.r,true)?.stage).toBe(5);
+ run(a.r,from,to);
+ expect(a.g.getInt32(guard,true)).toBe(1);
+ expect(a.g.getInt32(top,true)).toBe(initial);
+ expect(draws).toBe(randomNames?9:0);
+ if(id===5){
+  // SHTR inserts the winning score and level ahead of the stock first entry.
+  a.g.setInt32(22600,1700,true);a.g.setInt32(24628,13,true);
+  run(a.r,11097,11412);
+  expect(a.g.getInt32(top+4,true)).toBe(1000);
+ }else a.g.setInt32(top,initial+100,true);
+ expect(captureIntroCheckpoint(a.r,true)).toBeUndefined();
+ const b=setup();
+ restoreCampaign(b.r,JSON.parse(JSON.stringify(captureCampaign(a.r,600,true))),1100);
+ run(b.r,from,to);
+ expect(draws).toBe(randomNames?9:0);
+ expect(b.g.getInt32(top,true)).toBe(id===5?1700:initial+100);
+ if(id===5){
+  expect([22604,8288,8292].map(at=>b.g.getInt32(at,true))).toEqual([1700,13,10]);
+  expect(new TextDecoder().decode(b.r.scriptSpace.slice(8016,8022))).toBe('SHTR_C');
+ }
+});
 
 test('late progress round trips byte-exact globals, locals, MAIN slots and handles without external scripts',()=>{
  const {r,main,entry,g}=setup();
@@ -515,5 +561,228 @@ test('legacy saves recover Los Santos riots between RIOT1 and the end of FINALEC
   const {laRiots,...legacy}=captureCampaign(r,100,true)!;
   restoreCampaign(next.r,legacy,200);
   expect(riots).toBe(stage>=1&&stage<=4);
+ }
+});
+
+test('regular saves keep coordinate and contact blips without attaching old targets to a new patient',()=>{
+ const {r}=setup(),radar=r.game.radar,position={x:25,y:32,z:12};
+ const contact=radar.setCoordBlip(BLIP_CONTACT_POINT,position,BLIP_DISPLAY_BOTH);
+ radar.setEntryExit(contact,0);
+ const coord=radar.setCoordBlip(BLIP_COORD,position,BLIP_DISPLAY_BOTH);
+ const targets=[BLIP_CHAR,BLIP_CAR,BLIP_OBJECT,BLIP_PICKUP,BLIP_SPOTLIGHT].map(type=>
+  radar.setEntityBlip(type,1056,BLIP_DISPLAY_BOTH));
+ const old=targets[0],original=structuredClone(radar.traces);
+ const data=captureCampaign(r,1000,false)!;
+ expect(radar.traces).toEqual(original);
+ for(const handle of targets)expect(data.radar[radar.index(handle)]).toEqual({...original[radar.index(handle)],tracking:false});
+ for(const legacy of [false,true]){
+  const saved=structuredClone(data);
+  if(legacy)saved.radar=structuredClone(original);
+  const next=setup().r;
+  restoreCampaign(next,saved,2000);
+  if(legacy)expect(saved.radar).toEqual(original);
+  const restored=next.game.radar;
+  expect(restored.tracked).toBe(2);
+  for(const handle of [coord,contact])expect(restored.traces[restored.index(handle)]).toEqual(original[radar.index(handle)]);
+  const patient=restored.setEntityBlip(BLIP_CHAR,1056,BLIP_DISPLAY_BOTH);
+  expect(patient).toBe(old+0x10000);
+  restored.clearBlip(old);
+  expect(restored.index(patient)).toBe(radar.index(old));
+  restored.clearBlip(patient);
+  expect(restored.traces.some(t=>t.tracking&&t.type===BLIP_CHAR&&t.entityHandle===1056)).toBe(false);
+ }
+});
+
+test('older radar tables extend with empty slots and new high handles survive a round trip',()=>{
+ const {r}=setup(),position={x:1,y:2,z:3};
+ const place=()=>r.game.radar.setCoordBlip(BLIP_COORD,position,BLIP_DISPLAY_BOTH);
+ for(let i=0;i<175;i++)place();
+ const old=captureCampaign(r,1000,false)!;
+ expect(old.radar).toHaveLength(175);
+ restoreCampaign(r,old,2000);
+ expect(r.game.radar.traces).toHaveLength(250);
+ expect(r.game.radar.tracked).toBe(175);
+ const released=place();
+ expect(released).toBe(0x10000+175);
+ r.game.radar.clearBlip(released);
+ const used=captureCampaign(r,3000,false)!;
+ expect(used.radar).toHaveLength(250);
+ restoreCampaign(r,used,4000);
+ const replacement=place();
+ expect(replacement).toBe(released+0x10000);
+ r.game.radar.clearBlip(released);
+ expect(r.game.radar.index(replacement)).toBe(175);
+ const last=Array.from({length:74},place).at(-1)!;
+ expect(last).toBe(0x10000+249);
+ const full=captureCampaign(r,5000,false)!;
+ restoreCampaign(r,full,6000);
+ expect(r.game.radar.index(last)).toBe(249);
+ expect(place()).toBe(-1);
+ expect(()=>restoreCampaign(r,{...full,radar:full.radar.slice(0,249)},7000)).toThrow();
+ restoreCampaign(r,old,8000);
+ expect(r.game.radar.index(last)).toBe(-1);
+ expect(old.radar).toHaveLength(175);
+});
+
+function schoolCampaign(){
+ const {r,g}=setup(),header=readScmHeader(file);
+ const run=(id:number,offset:number,count:number)=>{
+  const base=header.missions[id].start;
+  const thread=new ScmThread(file,base+offset,base,undefined,{game:r.game,startScript(){}},r.scriptSpace);
+  expect(()=>thread.run(0,count)).toThrow(/watchdog/);
+ };
+ // INITIAL and INITIL2 create each reward and switch it off.
+ run(0,7351,6);run(0,7770,6);run(1,17511,6);
+ const rewards=()=>r.game.carGenerators.generators.map(v=>[v.modelId,v.generateCount!==0,v.playerHasAlreadyOwnedCar]);
+ return {r,g,run,rewards};
+}
+
+test('pre-table slots recover earned school vehicles and ownership from the original reward scripts',()=>{
+ const {r,run,rewards}=schoolCampaign();
+ for(const offset of [24852,25100,25348])run(71,offset,2); // DSKOOL
+ run(119,38115,3);run(119,38391,7); // BOAT gold also enables both lower tiers.
+ for(const offset of [12544,12593])run(120,offset,4); // BSKOOL
+ run(120,12642,3);
+ expect(rewards()).toEqual([[484,true,true],[446,true,true],[493,true,true],[463,true,true],[521,true,true],[522,true,true],
+  [506,true,false],[541,true,false],[434,true,false]]);
+ const saved=captureCampaign(r,100,true)!;
+ const next=schoolCampaign();restoreCampaign(next.r,{...saved,parked:undefined},500);
+ expect(next.rewards()).toEqual(rewards());
+ expect(next.r.game.carGenerators.plateFor(8)).toBe(r.game.carGenerators.plateFor(8));
+});
+
+test('legacy school recovery ignores unearned tiers, pending awards, stale handles and authoritative modern tables',()=>{
+ const {r,g,run}=schoolCampaign();
+ run(119,38244,2);run(119,38458,5); // BOAT silver enables bronze.
+ run(120,12642,3); // BSKOOL bronze
+ g.setInt32(8760,1,true); // Pending only
+ run(71,24852,2);g.setInt32(20712,7,true); // Stale Super GT handle points at the Bullet.
+ const saved=captureCampaign(r,100,true)!;
+ const next=schoolCampaign();restoreCampaign(next.r,{...saved,parked:undefined},500);
+ expect(next.rewards().filter(([,on])=>on)).toEqual([[484,true,true],[446,true,true],[463,true,true]]);
+ r.game.carGenerators.switch(0,0,200);
+ const modern=schoolCampaign();restoreCampaign(modern.r,captureCampaign(r,200,true)!,500);
+ expect(modern.rewards()).toEqual(r.game.carGenerators.generators.map(v=>[v.modelId,v.generateCount!==0,v.playerHasAlreadyOwnedCar]));
+});
+
+test('pre-table slots keep awarded planes, stadium prizes and quarry equipment without extra ownership',()=>{
+ function setupRewards(){
+  const campaign=schoolCampaign(),{run}=campaign;
+  run(0,7007,6);run(1,18916,1);run(1,19420,1); // Verdant Meadows and the airport Hunter
+  run(0,21072,9);run(1,17791,2);run(1,21902,2); // Stadiums
+  run(0,22900,4); // Quarry
+  return campaign;
+ }
+ const {r,run,rewards}=setupRewards();
+ const restored=()=>{
+  const next=setupRewards(),save=captureCampaign(r,100,true)!;
+  restoreCampaign(next.r,{...save,parked:undefined},500);
+  return next.rewards().filter(([,on])=>on);
+ };
+ run(83,25887,2);run(35,50486,3); // DESERT5 bronze and 8-Track
+ expect(restored()).toEqual([[476,true,false],[556,true,true],[494,true,true]]);
+ run(83,25926,2);run(83,25965,3); // DESERT5 silver and gold
+ run(35,50569,2); // Dirt Track
+ run(128,13153,1);run(128,13191,1); // BLOOD
+ run(129,5240,1);run(129,7534,1); // KICKSTA
+ run(118,27298,1);run(118,27530,2); // QUARRY
+ const earned=rewards().filter(([,on])=>on);
+ expect(earned).toHaveLength(11);
+ expect(restored()).toEqual(earned);
+});
+
+function markerWorld(){
+ const markers=new Native3dMarkers();
+ return {...setup({fade(){},createUser3dMarker:(x,y,z,c)=>markers.userMarkerSet(x,y,z,HUD_COLOURS[c]),
+  removeUser3dMarker:i=>markers.userMarkerDelete(i)}),markers};
+}
+
+test.each([[84747,3168],[85052,3172],[85357,3176]])('ADPLANE restores the active airport at MAIN %i and can remove it on departure',(at,flag)=>{
+ const a=markerWorld(),ad=a.r.start(at).thread;
+ ad.name='ADPLANE';
+ expect(()=>ad.run(0,2)).toThrow(/watchdog/); // CREATE_USER_3D_MARKER and its guard
+ ad.ip=84634;
+ expect(a.g.getInt32(flag,true)).toBe(1);
+ expect(a.markers.drawUserMarkers()).toHaveLength(1);
+ const b=markerWorld();
+ restoreCampaign(b.r,JSON.parse(JSON.stringify(captureCampaign(a.r,0,true))),100);
+ expect(b.markers.drawUserMarkers()).toEqual(a.markers.drawUserMarkers());
+ const plane=b.r.active.find(s=>s.thread.name==='ADPLANE')!.thread;
+ plane.ip=at-18;
+ expect(()=>plane.run(100,3)).toThrow(/watchdog/);
+ expect(plane.ip).toBe(at+29); // marker guard skips CREATE after reload
+ plane.ip=at+177;
+ expect(()=>plane.run(100,2)).toThrow(/watchdog/);
+ expect(b.g.getInt32(flag,true)).toBe(0);
+ expect(b.markers.drawUserMarkers()).toEqual([]);
+});
+
+test('KEYCARD restores both markers alongside ADPLANE and deletes only its own pair after a legacy slot collision',()=>{
+ const a=markerWorld(),ad=a.r.start(84747).thread;
+ ad.name='ADPLANE';
+ expect(()=>ad.run(0,2)).toThrow(/watchdog/);
+ ad.ip=84634;
+ const key=a.r.start(86787).thread;
+ expect(key.run(0,4)).toBe('waiting');
+ expect(key.name).toBe('KEYCARD');
+ expect(a.markers.drawUserMarkers()).toHaveLength(3);
+ // Older loads start with an empty table. A new marker can alias a saved handle.
+ a.g.setInt32(3284,a.g.getInt32(3180,true),true);
+ a.g.setInt32(3288,-1,true);
+ const b=markerWorld(),data=JSON.parse(JSON.stringify(captureCampaign(a.r,0,true)));
+ restoreCampaign(b.r,data,100);
+ restoreCampaign(b.r,data,200);
+ expect(b.markers.drawUserMarkers()).toEqual(a.markers.drawUserMarkers());
+ const restored=b.r.active.find(s=>s.thread.name==='KEYCARD')!.thread;
+ restored.ip=87447;
+ expect(()=>restored.run(200,2)).toThrow(/watchdog/);
+ expect(b.markers.drawUserMarkers()).toEqual(a.markers.drawUserMarkers().slice(0,1));
+});
+
+test('inactive airport flags and a terminated KEYCARD pair leave the user marker table empty on load',()=>{
+ const a=markerWorld(),b=markerWorld();
+ a.r.start(84634).thread.name='ADPLANE';
+ // A deleted marker leaves the old index in its SCM handle global.
+ a.g.setInt32(3180,3,true);a.g.setInt32(3284,1,true);a.g.setInt32(3288,2,true);
+ for(let i=0;i<5;i++)b.markers.userMarkerSet(i,i,i,[0,0,0]);
+ restoreCampaign(b.r,captureCampaign(a.r,0,true)!,100);
+ expect(b.markers.drawUserMarkers()).toEqual([]);
+});
+
+test.each([5,6])('SWEET4 reads and restores the live %i-star limit after a cheat',cap=>{
+ const {r}=setup(),player=new NativeWanted();
+ r.game.setMaximumWantedLevel(4);r.game.useWanted(player);
+ player.setMaximumWantedLevel(cap); // CWanted::CheatWantedLevel
+ const base=readScmHeader(file).missions[17].start,locals=new DataView(new ArrayBuffer(4096));
+ const run=(ip:number,n:number)=>{
+  const t=new ScmThread(file,base+ip,base,locals,{game:r.game,startScript(){}},r.scriptSpace);
+  expect(()=>t.run(0,n)).toThrow(/watchdog/);
+ };
+ run(7461,2); // GET_MAX_WANTED_LEVEL, then SET_MAX_WANTED_LEVEL 0
+ expect(player.maximumWantedLevel).toBe(0);
+ run(24113,1);
+ expect([player.maximumWantedLevel,r.game.maximumChaosLevel]).toEqual([cap,cap===5?3500:6900]);
+});
+
+test.each([5,6])('an early save and a full campaign both preserve the raised %i-star limit',cap=>{
+ const a=setup();
+ for(const [offset,value] of [[260,3],[1792,2],[1808,1]])a.g.setInt32(offset,value,true);
+ for(const [stat,value] of [[147,3],[0,3],[224,9]])a.r.game.stats.set(stat,value);
+ a.r.game.setMaximumWantedLevel(4);
+ const live=new NativeWanted();a.r.game.useWanted(live);
+ live.setMaximumWantedLevel(cap);
+ const campaign=JSON.parse(JSON.stringify(captureCampaign(a.r,0,true)));
+ const intro=JSON.parse(JSON.stringify(captureIntroCheckpoint(a.r,true)));
+ for(const full of [true,false]){
+  const {r}=setup();r.game.setMaximumWantedLevel(4);
+  if(full)restoreCampaign(r,campaign,0);
+  else restoreIntroCheckpoint(r,readIntroCheckpoint(intro)!);
+  r.game.wanted.setWantedLevel(6);
+  expect(r.game.wanted.level).toBe(cap);
+ }
+ for(const maximumWantedLevel of [undefined,0,5.5,7]){
+  const {r}=setup();r.game.setMaximumWantedLevel(4);
+  restoreIntroCheckpoint(r,readIntroCheckpoint({...intro,maximumWantedLevel})!);
+  expect(r.game.maximumWantedLevel).toBe(4);
  }
 });

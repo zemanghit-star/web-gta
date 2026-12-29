@@ -1,3 +1,4 @@
+import type {GymCircle} from './GymCircle';
 import {TouchSprintJump} from './touchSprintJump';
 import {TouchBikeBalance} from './touchBikeBalance';
 import {fitTouchRows,type TouchBox} from './touchRows';
@@ -69,7 +70,7 @@ const PAD_GLYPHS:Readonly<Record<'playstation'|'xbox',Readonly<Record<string,{gl
 /** The help box's text with each button it names drawn as the button: with the touch controls a button's glyph before its
  * name, with a pad its face buttons' symbols in place of their names. Only the names the text's ~k~ tokens put there
  * (`named`, their actions; `nameOf`, what each is called now) are drawn, so a capitalised word of its own stays. */
-export function showHelpIcons(box:HTMLElement,text:string,named:readonly string[],nameOf:(action:string)=>string|undefined,naming:'keys'|'touch'|'playstation'|'xbox'='touch'){
+export function showHelpIcons(box:HTMLElement,text:string,named:readonly string[],nameOf:(action:string)=>string|undefined,naming:'keys'|'touch'|'playstation'|'xbox'='touch',enterArt?:TouchWidgetArt){
  const pad=naming==='playstation'||naming==='xbox'?PAD_GLYPHS[naming]:undefined,drawn=pad??(naming==='touch'?HELP_ICONS:{});
  const called=named.map(nameOf).filter((n):n is string=>!!n);
  // A run of the stick's directions reads "the STICK" (gxt's DIRECTION_RUNS).
@@ -84,7 +85,8 @@ export function showHelpIcons(box:HTMLElement,text:string,named:readonly string[
   if(pad){const {glyph,colour}=pad[part];key.className='help-key pad';key.textContent=glyph;key.style.color=colour;key.setAttribute('role','img');key.setAttribute('aria-label',part);return key;}
   key.className='help-key';
   if(HELP_ICONS[part]==='stick')key.dataset.control='stick';
-  const art=part==='BRAKE'&&named.includes('VEHICLE_HANDBRAKE')?'handbrake':HELP_ART[part];key.innerHTML=art?touchWidgetArtHtml(art):touchIconSvg(HELP_ICONS[part]);key.append(part);return key;
+  const art=part==='ENTER'&&enterArt?enterArt:part==='BRAKE'&&named.includes('VEHICLE_HANDBRAKE')?'handbrake':HELP_ART[part];
+  key.innerHTML=art?touchWidgetArtHtml(art):touchIconSvg(HELP_ICONS[part]);key.append(part);return key;
  }));
 }
 /** What the player is doing, which picks the buttons shown. */
@@ -108,25 +110,25 @@ export function portLayoutFile(width:number,height:number,tablet:boolean):PortLa
 /** A tablet by the browser's measure of the screen: its short side 600 CSS pixels or more, Android's own line for one
  * (smallest width 600dp). Every iPad is wider than that and every phone narrower. */
 export const isTabletScreen=(screen:{width:number;height:number}|undefined=globalThis.screen)=>!!screen&&Math.min(screen.width,screen.height)>=600;
-type PortWidget='VEHICLE_SHOOT_LEFT'|'VEHICLE_SHOOT_RIGHT'|'TARGETING_AND_ATTACK'|'VC_SHOOT'|'ENTER_CAR'|'BUTTON_SPRINT_AND_SWIM'|'SKIP_CUTSCENE'|'ACCELERATE'|'BRAKE'|'HANDBRAKE_AND_AIR_SHOOT'|'CAR_SHOOT'|'HORN'|'HYDRAULICS'|'VEHICLE_STEER_LEFT'|'VEHICLE_STEER_RIGHT'|'PED_MOVE'|'POSITIVE'|'NEGATIVE'|'STORE_ACCEPT'|'STORE_CANCEL'|'RHYTHM_UP'|'RHYTHM_DOWN'|'RHYTHM_LEFT'|'RHYTHM_RIGHT';
+type PortWidget='VEHICLE_SHOOT_LEFT'|'VEHICLE_SHOOT_RIGHT'|'TARGETING_AND_ATTACK'|'VC_SHOOT'|'ENTER_CAR'|'BUTTON_SPRINT_AND_SWIM'|'MISSION_START'|'SKIP_CUTSCENE'|'ACCELERATE'|'BRAKE'|'HANDBRAKE_AND_AIR_SHOOT'|'CAR_SHOOT'|'HORN'|'HYDRAULICS'|'VEHICLE_STEER_LEFT'|'VEHICLE_STEER_RIGHT'|'PED_MOVE'|'POSITIVE'|'NEGATIVE'|'STORE_ACCEPT'|'STORE_CANCEL'|'RHYTHM_UP'|'RHYTHM_DOWN'|'RHYTHM_LEFT'|'RHYTHM_RIGHT';
 /** The widgets the touch buttons stand at, from each file: a widget's centre on the port's 640×448 screen, which the
  * touch layer lays over the safe area, and its size (PED_MOVE, where a thumb takes the stick, is a region: its right
  * edge and its top). */
 const PORT_WIDGETS:Readonly<Record<PortLayoutFile,Readonly<Record<PortWidget,PortPlace>>>>={
- TouchDefaultPhoneWidescreen:{VEHICLE_SHOOT_LEFT:[42,310,'medium'],VEHICLE_SHOOT_RIGHT:[97,310,'medium'],TARGETING_AND_ATTACK:[607,310,'medium'],VC_SHOOT:[553,310,'medium'],ENTER_CAR:[607,246,'medium'],BUTTON_SPRINT_AND_SWIM:[603,381,'large'],SKIP_CUTSCENE:[611,34,'medium'],
+ TouchDefaultPhoneWidescreen:{MISSION_START:[31,170,'medium'],VEHICLE_SHOOT_LEFT:[42,310,'medium'],VEHICLE_SHOOT_RIGHT:[97,310,'medium'],TARGETING_AND_ATTACK:[607,310,'medium'],VC_SHOOT:[553,310,'medium'],ENTER_CAR:[607,246,'medium'],BUTTON_SPRINT_AND_SWIM:[603,381,'large'],SKIP_CUTSCENE:[611,34,'medium'],
   ACCELERATE:[602,380,'large'],BRAKE:[541,381,'large'],HANDBRAKE_AND_AIR_SHOOT:[607,310,'medium'],CAR_SHOOT:[554,310,'medium'],HORN:[614,191,'small'],HYDRAULICS:[554,245,'medium'],
   VEHICLE_STEER_LEFT:[36,380,'large'],VEHICLE_STEER_RIGHT:[99,381,'large'],PED_MOVE:[240,248,'medium'],POSITIVE:[390,424,'small'],NEGATIVE:[240,424,'small'],STORE_ACCEPT:[535,405,'large'],STORE_CANCEL:[600,405,'large'],
   RHYTHM_UP:[560,345,'medium'],RHYTHM_DOWN:[560,409,'medium'],RHYTHM_LEFT:[512,377,'medium'],RHYTHM_RIGHT:[607,377,'medium']},
- TouchDefaultPhone3x2:{VEHICLE_SHOOT_LEFT:[41,315,'large'],VEHICLE_SHOOT_RIGHT:[106,315,'large'],TARGETING_AND_ATTACK:[599,315,'large'],VC_SHOOT:[538,315,'large'],ENTER_CAR:[600,251,'large'],BUTTON_SPRINT_AND_SWIM:[598,383,'larger'],SKIP_CUTSCENE:[612,30,'medium'],
+ TouchDefaultPhone3x2:{MISSION_START:[32,181,'medium'],VEHICLE_SHOOT_LEFT:[41,315,'large'],VEHICLE_SHOOT_RIGHT:[106,315,'large'],TARGETING_AND_ATTACK:[599,315,'large'],VC_SHOOT:[538,315,'large'],ENTER_CAR:[600,251,'large'],BUTTON_SPRINT_AND_SWIM:[598,383,'larger'],SKIP_CUTSCENE:[612,30,'medium'],
   ACCELERATE:[598,383,'larger'],BRAKE:[529,383,'larger'],HANDBRAKE_AND_AIR_SHOOT:[601,315,'large'],CAR_SHOOT:[538,315,'large'],HORN:[606,139,'medium'],HYDRAULICS:[538,249,'large'],
   VEHICLE_STEER_LEFT:[41,383,'larger'],VEHICLE_STEER_RIGHT:[111,383,'larger'],PED_MOVE:[240,248,'medium'],POSITIVE:[390,424,'small'],NEGATIVE:[240,424,'small'],STORE_ACCEPT:[530,415,'large'],STORE_CANCEL:[600,415,'large'],
   RHYTHM_UP:[560,345,'medium'],RHYTHM_DOWN:[560,409,'medium'],RHYTHM_LEFT:[512,377,'medium'],RHYTHM_RIGHT:[607,377,'medium']},
- TouchDefaultTabletWidescreen:{VEHICLE_SHOOT_LEFT:[42,310,'medium'],VEHICLE_SHOOT_RIGHT:[97,310,'medium'],TARGETING_AND_ATTACK:[606,310,'medium'],VC_SHOOT:[554,310,'medium'],ENTER_CAR:[606,245,'medium'],BUTTON_SPRINT_AND_SWIM:[601,380,'large'],SKIP_CUTSCENE:[611,34,'medium'],
+ TouchDefaultTabletWidescreen:{MISSION_START:[33,170,'medium'],VEHICLE_SHOOT_LEFT:[42,310,'medium'],VEHICLE_SHOOT_RIGHT:[97,310,'medium'],TARGETING_AND_ATTACK:[606,310,'medium'],VC_SHOOT:[554,310,'medium'],ENTER_CAR:[606,245,'medium'],BUTTON_SPRINT_AND_SWIM:[601,380,'large'],SKIP_CUTSCENE:[611,34,'medium'],
   ACCELERATE:[601,380,'large'],BRAKE:[541,380,'large'],HANDBRAKE_AND_AIR_SHOOT:[606,310,'medium'],CAR_SHOOT:[554,310,'medium'],HORN:[613,185,'small'],HYDRAULICS:[554,245,'medium'],
   VEHICLE_STEER_LEFT:[38,380,'large'],VEHICLE_STEER_RIGHT:[99,380,'large'],PED_MOVE:[180,268,'medium'],POSITIVE:[390,424,'small'],NEGATIVE:[240,424,'small'],STORE_ACCEPT:[565,415,'small'],STORE_CANCEL:[605,415,'small'],
   RHYTHM_UP:[560,345,'medium'],RHYTHM_DOWN:[560,409,'medium'],RHYTHM_LEFT:[512,377,'medium'],RHYTHM_RIGHT:[607,377,'medium']},
  // An iPad's 4:3 has its rows lower and the attack inside the aim.
- TouchDefaultTablet4x3:{VEHICLE_SHOOT_LEFT:[42,335,'medium'],VEHICLE_SHOOT_RIGHT:[97,335,'medium'],TARGETING_AND_ATTACK:[552,335,'medium'],VC_SHOOT:[605,335,'medium'],ENTER_CAR:[605,284,'medium'],BUTTON_SPRINT_AND_SWIM:[601,389,'large'],SKIP_CUTSCENE:[611,27,'medium'],
+ TouchDefaultTablet4x3:{MISSION_START:[32,170,'medium'],VEHICLE_SHOOT_LEFT:[42,335,'medium'],VEHICLE_SHOOT_RIGHT:[97,335,'medium'],TARGETING_AND_ATTACK:[552,335,'medium'],VC_SHOOT:[605,335,'medium'],ENTER_CAR:[605,284,'medium'],BUTTON_SPRINT_AND_SWIM:[601,389,'large'],SKIP_CUTSCENE:[611,27,'medium'],
   ACCELERATE:[601,389,'large'],BRAKE:[539,389,'large'],HANDBRAKE_AND_AIR_SHOOT:[605,335,'medium'],CAR_SHOOT:[552,335,'medium'],HORN:[612,240,'small'],HYDRAULICS:[552,284,'medium'],
   VEHICLE_STEER_LEFT:[38,389,'large'],VEHICLE_STEER_RIGHT:[100,389,'large'],PED_MOVE:[210,268,'medium'],POSITIVE:[458,71,'small'],NEGATIVE:[412,71,'small'],STORE_ACCEPT:[547,415,'medium'],STORE_CANCEL:[600,415,'medium'],
   RHYTHM_UP:[560,350,'medium'],RHYTHM_DOWN:[560,404,'medium'],RHYTHM_LEFT:[512,377,'medium'],RHYTHM_RIGHT:[607,377,'medium']}};
@@ -141,7 +143,7 @@ const PORT_WIDGETS:Readonly<Record<PortLayoutFile,Readonly<Record<PortWidget,Por
 function portLayout(file:PortLayoutFile):Readonly<Record<LayoutGroup,Readonly<Record<string,PortPlace>>>>{
  const w=PORT_WIDGETS[file],[outer]=w.ENTER_CAR,[second,upper,size]=w.HYDRAULICS,lower=w.CAR_SHOOT[1],inner=2*second-outer;
  return {
-  foot:{fire:w.TARGETING_AND_ATTACK,aim:w.VC_SHOOT,enter:w.ENTER_CAR,sprint:w.BUTTON_SPRINT_AND_SWIM,jump:w.HYDRAULICS,crouch:[inner,upper,size],skip:w.SKIP_CUTSCENE},
+  foot:{fire:w.TARGETING_AND_ATTACK,aim:w.VC_SHOOT,enter:w.ENTER_CAR,sprint:w.BUTTON_SPRINT_AND_SWIM,jump:w.HYDRAULICS,crouch:[inner,upper,size],skip:w.SKIP_CUTSCENE,'export-confirm':w.MISSION_START},
   vehicle:{gas:w.ACCELERATE,reverse:w.BRAKE,jump:w.HANDBRAKE_AND_AIR_SHOOT,fire:w.CAR_SHOOT,enter:w.ENTER_CAR,sprint:w.HORN,radio:w.HYDRAULICS,crouch:[inner,upper,size],
    nitro:[inner,lower,size],'steer-left':w.VEHICLE_STEER_LEFT,'steer-right':w.VEHICLE_STEER_RIGHT,'look-left':w.VEHICLE_SHOOT_LEFT,'look-right':w.VEHICLE_SHOOT_RIGHT,'reply-yes':w.POSITIVE,'reply-no':w.NEGATIVE,'store-accept':w.STORE_ACCEPT,'store-cancel':w.STORE_CANCEL,
    'rhythm-up':w.RHYTHM_UP,'rhythm-down':w.RHYTHM_DOWN,'rhythm-left':w.RHYTHM_LEFT,'rhythm-right':w.RHYTHM_RIGHT},
@@ -151,7 +153,7 @@ export const PORT_LAYOUTS=Object.fromEntries((Object.keys(PORT_WIDGETS) as PortL
 export function fittedPad(file:PortLayoutFile,group:LayoutGroup|'store',width:number,height:number,scale:number){
  // Shop actions replace the driving pad. They must fit as a separate row.
  const slots=Object.entries(PORT_LAYOUTS[file][group==='store'?'vehicle':group])
-  .filter(([name])=>group==='store'?name.startsWith('store-'):!/^(reply-|store-|rhythm-|skip$)/.test(name))
+  .filter(([name])=>group==='store'?name.startsWith('store-'):!/^(reply-|store-|rhythm-|skip$|export-confirm$)/.test(name))
   .map(([name,[x,y,size]])=>({name,x,y,radius:PORT_SIZE[size]}));
  return fitTouchRows(slots,width,height,scale);
 }
@@ -236,6 +238,9 @@ const BUTTONS:ButtonSpec[]=[
  {label:'Nitrous',code:'ControlLeft',className:'nitro',modes:['vehicle'],contextual:true,icon:'bolt',art:'hud_nitro'},
  // A cutscene, or a scripted scene in the widescreen bars: the cluster gives way to Skip (CCutsceneMgr's skip is Space or
  // Return just pressed), offered while the scene can be skipped.
+ {label:'Quit exercise',code:'MenuBack',className:'gym-quit',modes:['foot'],slot:'enter',contextual:true,onRelease:true,art:'hud_x'},
+ {label:'Quit pool',code:'PoolQuit',className:'pool-quit',modes:['foot'],slot:'enter',contextual:true,onRelease:true,art:'hud_x'},
+ {label:'Confirm export',code:'ConfirmExport',className:'export-confirm',modes:['cutscene'],contextual:true,onRelease:true,art:'mission_start'},
  {label:'Skip',code:'SceneSkip',className:'skip',modes:['cutscene'],contextual:true},
  // The port's default steering: left and right arrows under the left thumb (A and D), in place of the stick.
  {label:'Steer left',code:'KeyA',className:'steer-left',modes:['vehicle'],icon:'left',art:'hud_left',steering:'arrows',driver:true,slide:true},
@@ -264,6 +269,7 @@ const CONTEXT:readonly {action:string;label:string;code:string;name?:string;widg
  // A yes or a no (a question, a word to a ped): the port's POSITIVE and NEGATIVE widgets, a thumb each, at their places
  // (low in the middle on a phone, high on an iPad's 4:3).
  {action:'CONVERSATION_YES',label:'Yes',code:'KeyY',widget:{className:'reply-yes',icon:'thumbUp',art:'Yes'}},{action:'CONVERSATION_NO',label:'No',code:'KeyN',widget:{className:'reply-no',icon:'thumbDown',art:'No'}},
+ {action:'DROP_STINGER',label:'Stinger',code:'DropStinger'},
  {action:'GRAB',label:'Grab',code:'Grab'},
  {action:'RC_CANCEL',label:'Cancel',code:'RemoteAction'},{action:'RC_MAGNET',label:'Magnet',code:'RemoteAction'},
  {action:'PED_ANSWER_PHONE',label:'Action',code:'Tab'},{action:'TOGGLE_SUBMISSIONS',label:'Mission',code:'Digit2'},
@@ -357,6 +363,22 @@ export class TouchControls {
  /** A tablet takes the port's iPad layouts. */
  private readonly tablet=isTabletScreen();
  private safeArea?:DOMRectReadOnly;
+ private readonly gymRing=document.createElement('div');
+ private readonly gymKnob=document.createElement('div');
+ private gymPointer?:number;
+ private gym?:GymCircle;
+ setGymCircle(circle?:GymCircle){
+  if(this.gym===circle)return;
+  this.releaseGym();
+  this.gym=circle;
+  this.gymRing.hidden=!circle;
+  if(circle)this.gymRing.setAttribute('aria-label',circle.exercise==='bike'?'Pedal':'Run');
+ }
+ private releaseGym(){
+  this.gym?.reset();
+  this.gymPointer=undefined;
+  this.gymKnob.style.transform='';
+ }
  private offered=new Set<string>();
  private abort=new AbortController();
  constructor(private readonly input:Input,parent:HTMLElement,actions:{pause:()=>void;arsenal?:()=>void;playOn?:()=>void},private settings:TouchSettings=DEFAULT_TOUCH,private readonly changeSettings:(settings:TouchSettings)=>void=()=>{}){
@@ -443,7 +465,8 @@ export class TouchControls {
    const button=document.createElement('button');button.type='button';button.dataset.code=code;button.hidden=true;
    if(widget){button.className=`touch-button ${widget.className} art`;button.innerHTML=touchWidgetArtHtml(widget.art);button.setAttribute('aria-label',label);}
    else{button.textContent=label;button.className='touch-button small';if(name)button.setAttribute('aria-label',name);}
-   button.addEventListener('pointerdown',e=>{
+   if(action==='DROP_STINGER')this.releaseAction({label,code,className:'stinger'},button,options);
+   else button.addEventListener('pointerdown',e=>{
     e.preventDefault();e.stopPropagation();capture(button,e.pointerId);
     // DESERT5 swaps the two course branches between PC and Android. On touch,
     // left must take the southerly first turn (counterclockwise) as the prompt says.
@@ -496,7 +519,27 @@ export class TouchControls {
     if(step>0)row.append(this.sizeReadout);
     row.append(button);
    }}
-  this.element.append(look,stickZone,pad,top,context,this.steeringPopup,this.adjustBar);parent.append(this.element,rotate);
+  const ring=this.gymRing;
+  ring.className='touch-gym-circle';ring.hidden=true;ring.setAttribute('role','group');
+  this.gymKnob.className='touch-stick-knob';ring.append(this.gymKnob);
+  const rotateGym=(e:PointerEvent)=>{
+   if(e.pointerId!==this.gymPointer||!this.gym)return;
+   const box=ring.getBoundingClientRect(),x=e.clientX-box.left-box.width/2,y=e.clientY-box.top-box.height/2;
+   this.gym.point(x,y);
+   const scale=Math.min(1,box.width*.32/Math.hypot(x,y));
+   this.gymKnob.style.transform=`translate(${x*scale}px,${y*scale}px)`;
+  };
+  ring.addEventListener('pointerdown',e=>{
+   if(!this.gym||this.gymPointer!==undefined||e.button!==0)return;
+   e.preventDefault();capture(ring,e.pointerId);this.gymPointer=e.pointerId;rotateGym(e);
+  },options);
+  ring.addEventListener('pointermove',rotateGym,options);
+  for(const type of POINTER_END)ring.addEventListener(type,e=>{
+   if(e.pointerId!==this.gymPointer)return;
+   if(type==='pointerup')this.gym?.release();else this.gym?.reset();
+   this.gymPointer=undefined;this.gymKnob.style.transform='';
+  },options);
+  this.element.append(look,stickZone,ring,pad,top,context,this.steeringPopup,this.adjustBar);parent.append(this.element,rotate);
   // The HUD's weapon icon is the weapon button, as the mobile ports': a tap takes the next weapon (E) and a swipe to the
   // left the one before (Q), on foot.
   const slot=parent.querySelector<HTMLElement>('.weapon-slot');
@@ -710,7 +753,7 @@ export class TouchControls {
   this.cancelSticks.set(button,()=>{if(finger){finger=undefined;button.classList.remove('on');stick(0,0,true);}});
  }
  private readonly cancelSticks=new Map<HTMLButtonElement,()=>void>();
- /** Android TRAINS reads widget 42 on release. Radio also decides on release, with a left swipe tuning back. */
+ /** TRAINS and STEAL5 read their widgets on release. Radio also accepts a left swipe to tune back. */
  private releaseAction(spec:ButtonSpec,button:HTMLButtonElement,options:AddEventListenerOptions){
   const fingers=new Map<number,{x:number;y:number}>();
   this.swipeCancels.set(button,()=>{fingers.clear();button.classList.remove('on');});
@@ -792,6 +835,14 @@ export class TouchControls {
  }
  private grabOffered=false;
  private courseChoice=false;
+ private oddJobResult=false;
+ // The first-drive question can cover the amount in a centered payout.
+ // Reuse showButtons so an interrupted choice also releases its pointer.
+ setOddJobResult(visible:boolean){
+  if(this.oddJobResult===visible)return;
+  this.oddJobResult=visible;
+  this.showButtons();
+ }
  private showButtons(){
   this.element.dataset.steering=this.steering;
   const mode=this.mode??'foot';
@@ -805,7 +856,7 @@ export class TouchControls {
    if(hideStick)this.releaseStick();
    this.stickZone.hidden=hideStick;
   }
-  const hideChoice=mode!=='vehicle'||this.hovercraft||hideStick||scriptButtons||this.settings.steeringChosen||!!this.editing;
+  const hideChoice=mode!=='vehicle'||this.hovercraft||hideStick||scriptButtons||this.oddJobResult||this.settings.steeringChosen||!!this.editing;
   if(this.steeringPopup.hidden!==hideChoice){
    this.steeringPopup.hidden=hideChoice;
    this.steeringPress=undefined;
@@ -910,6 +961,7 @@ export class TouchControls {
   this.input.cancel('AltLeft');
  }
  private releaseButtonsAndStick(){
+  this.releaseGym();
   this.sprintJump.reset();this.bikeBalance.reset();
   this.steeringPress=undefined;this.input.tilt=undefined;
   this.input.cancelTouchTaps();
@@ -930,6 +982,14 @@ export class TouchControls {
   if(this.element.dataset.layout!==file){this.element.dataset.layout=file;
    for(const [name,value] of Object.entries(portLayoutFrame(file)))document.documentElement.style.setProperty(name,String(value));}
   const {width,height}=this.safeArea??{width:innerWidth,height:innerHeight};
+  // WIDGET_POSITION_THUMB_CIRCLE is a region in each default layout.
+  const [cx,cy,radius]={
+   TouchDefaultPhoneWidescreen:[90,338,80],TouchDefaultPhone3x2:[110,333,100],
+   TouchDefaultTabletWidescreen:[80,338,80],TouchDefaultTablet4x3:[100,353,90],
+  }[file];
+  this.gymRing.style.setProperty('--gym-x',cx/640*width+'px');
+  this.gymRing.style.setProperty('--gym-y',cy/448*height+'px');
+  this.gymRing.style.setProperty('--gym-r',radius*Math.min(width/640,height/448)+'px');
   const fitted=fittedPad(file,group,width,height,this.settings.buttonScale);
   const frame=document.documentElement.style;
   const rightEdge=Math.min(...[...fitted].filter(([name])=>PORT_LAYOUTS[file][group][name][0]>=320).map(([,box])=>box.left));

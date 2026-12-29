@@ -27,7 +27,7 @@ import type {NativePointLights} from '../world/nativePointLights';
 import {DEFAULT_CONTACT_SURFACE_BRIGHTNESS} from '../world/nativePostEffects';
 import {nativeContactLightMultiplier} from './nativeContactLighting';
 import {isBikeFallClip,pedReactionMotion,setCharacterAnim} from '../animation/pedReactionMotion';
-import {NativeEntityScanner,NativePedScanner,PED_BOUND_RADIUS,pedScanDistanceSquared,scannerDistanceSquared} from '../ped/nativePedScanner';
+import {NativeEntityScanner,NativePedScanner,PED_BOUND_RADIUS,pedScanDistanceSquared,pedSightPoint,scannerDistanceSquared} from '../ped/nativePedScanner';
 import {attackWaveWeapon} from './GangWars';
 import {runOverShake} from '../engine/nativePadShakes';
 import {deadPedWeaponDrops} from './WeaponDrops';
@@ -90,7 +90,7 @@ import {characterMovement,liftedCharacterCenter,shiftedCharacterCenter,type PedP
 import type {ScriptPedPlacement} from './ScmPedPool';
 import {resolveDeferredScriptGround,type DeferredScriptGround} from './fixedGround';
 import {ANIM_ID,NATIVE_DAMAGE_CLIPS,PED_PIECE,PEDMOVE,WEAPON,browserLocalDirection,computeDamageEventAnim,computeDeathAnim,damageSourceFight,isPartialShotHit,PISTOL_WHIP_HIT,type DamageAnimResult,type MeleeFight} from '../combat/nativeDamageAnim';
-import {pedPieceAt} from '../combat/nativePedHitSpheres';
+import {pedPieceAt,type PedHitSphere} from '../combat/nativePedHitSpheres';
 export {pedPieceAt} from '../combat/nativePedHitSpheres';
 export {setCharacterAnim} from '../animation/pedReactionMotion';
 import {type CannonSection,waterCannonContact,waterCannonResponse} from './nativeWaterCannon';
@@ -186,6 +186,7 @@ type PedStriker={body:RAPIER.RigidBody;nativeBody:WorldCar['nativeBody'];occupie
 type Catalog=Awaited<ReturnType<typeof openWorldPedestrians>>;
 type NpcMeleeClips=readonly [string,string,string,string];
 type NpcMeleeTarget={
+ riderView?:{hitSpheres():readonly PedHitSphere[]};
  foe?:Pedestrian;
  position:RAPIER.Vector;body:RAPIER.RigidBody;reachable:boolean;protectWantedPlayer?:boolean;
  ped?:{actor:Pick<Simulation,'player'>;view?:NativeCharacter;down:boolean;gettingUp:boolean};
@@ -317,8 +318,7 @@ function endThrow(p:Pedestrian,interrupted=false){
  if(interrupted)task.finished=true;
  else p.throwTask=undefined;
 }
-function resetGuardAttack(p:Pedestrian){
- endThrow(p);
+function clearPistolWhip(p:Pedestrian){
  // Removing the gun during windup must also retire its pending strike.
  // A hit reaction or a script may already own the current pose.
  if(p.pistolWhip){
@@ -326,6 +326,9 @@ function resetGuardAttack(p:Pedestrian){
   if(p.view.reactionName===clip)p.view.clearMeleeReaction();
   p.pistolWhip=undefined;
  }
+}
+function resetGuardAttack(p:Pedestrian){
+ endThrow(p);clearPistolWhip(p);
  if(p.order?.kind!=='killPed'||!p.order.postAttack)return;
  const attack=p.order.postAttack;
  if(attack.motion?.tired&&p.view.reactionName==='idle_tired'&&!p.choking)p.view.clearReaction();
@@ -344,7 +347,7 @@ function endKillAttack(p:Pedestrian){
  p.retaliate=0;p.foe=undefined;p.fight=undefined;
  // Last shot time also gates a later attack, including after a roadblock pause.
  if(p.gunFight)p.gunFight.shooting=false;
- p.pistolWhip=undefined;p.taunt=undefined;p.seekRoute=undefined;p.walkRound=undefined;
+ clearPistolWhip(p);p.taunt=undefined;p.seekRoute=undefined;p.walkRound=undefined;
  const gun=p.gunState;
  if(gun){
   gun.active=false;gun.time=0;gun.burstFired=false;gun.burstLeft=0;gun.pause=undefined;gun.interruptedBurst=undefined;
@@ -362,8 +365,10 @@ function endScriptDuck(p:Pedestrian){
  if(!p.armedDuck&&p.duckTimer===undefined)p.actor.player.crouched=false;
  if(p.view.reactionName==='duck_cower')p.view.clearReaction();
 }
-function clearHassle(p:Pedestrian){
- if(p.event?.hassle){p.event=undefined;p.seekRoute=undefined;}
+function clearTargetResponse(p:Pedestrian){
+ if(p.event?.rider){p.event=undefined;endKillAttack(p);}
+ else if(p.event?.stored?.rider)p.event.stored=undefined;
+ else if(p.event?.hassle){p.event=undefined;p.seekRoute=undefined;}
  else if(p.event?.stored?.hassle){p.event.stored=undefined;p.seekRoute=undefined;}
 }
 function clearScriptArrest(p:Pedestrian){
@@ -381,7 +386,10 @@ interface PedJumpLaunch {
 }
 type ExtinguishTask={fire:NativeFire;stand?:number;command?:{shotsLeft:number}};
 type HassleTask={target:Pedestrian;until:number;radius:number;point:NativeV3;refresh:number;seconds:number;finish?:'face'|'tired'};
-type PedResponse={type:number;extinguish?:ExtinguishTask;hassle?:HassleTask;source?:Pedestrian;enemies?:Pedestrian['party'];vehicleSource?:FleeSourcePosition;playerSource?:boolean;weapon?:number};
+type SeatedEnemy={kind:'seat';ped:object;pedType:number;origin:Vec3;body:RAPIER.RigidBody};
+function riderFeet({origin:q}:SeatedEnemy){return {x:q.x,y:q.z-PED_ORIGIN_HEIGHT,z:-q.y};}
+type RiderReference=()=>SeatedEnemy|{kind:'walk';ped:Pedestrian}|{kind:'pending'}|undefined;
+type PedResponse={type:number;rider?:{resolve:RiderReference;until:number};extinguish?:ExtinguishTask;hassle?:HassleTask;source?:Pedestrian;enemies?:Pedestrian['party'];vehicleSource?:FleeSourcePosition;playerSource?:boolean;weapon?:number};
 export interface Pedestrian {
  /** Decoded brightness from the most recent ground contact. */
  contactBrightness?:number;
@@ -677,7 +685,7 @@ export interface Pedestrian {
   /** CTaskComplexTurnToFaceEntityOrCoord from EVENT_SHOT_FIRED (TASK_COMPLEX_TURN_TO_FACE_ENTITY). */
   turnToFace?:{source?:Pedestrian;vehicleSource?:FleeSourcePosition};
   /** CTaskSimpleUseGun PISTOLWHIP swing in progress (CTaskSimpleGunControl RequirePistolWhip). */
-  pistolWhip?:{time:number;struck:boolean;duration:number;crouched:boolean;target?:Pedestrian};
+  pistolWhip?:{time:number;struck:boolean;duration:number;crouched:boolean;target?:Pedestrian;rider?:SeatedEnemy};
   /** bAllowMedicsToReviveMe cleared: a ped the script made (CREATE_CHAR and its kin) keeps it after it is let go. */
   noMedics?:boolean;
   /** CTaskComplexWanderCop::LookForCriminals' answer: the cop seeks the criminal (CTaskComplexSeekEntity, 30 s). */
@@ -1342,6 +1350,7 @@ export class WorldPedestrians {
   * scanner already returns nearby actors in distance order. Leave explicit
   * orders alone, including the sequences that position the two sides. */
  private scanMissionEnemies(p:Pedestrian,dt:number){
+  if(p.event?.rider)return;
   const busy=this.hasScriptTask(p),fighting=p.retaliate>0;
   if(p.follow||p.flee>0||p.onFire>0||!allowsScriptThreatScan(p.threatScanner,false,busy))return;
   // A guard on a scripted route can alert nearby friends without abandoning that route.
@@ -1354,15 +1363,22 @@ export class WorldPedestrians {
   const hate=table.get(ACQUAINTANCE_HATE),dislike=table.get(ACQUAINTANCE_DISLIKE);
   if(!hate&&!dislike)return;
   const state=p.actor.player;
-  for(const candidate of p.pedScanner?.entities??[]){
-   if(!candidate||candidate===p)continue;
+  const slots=p.pedScanner?.entities;
+  if(!slots)return;
+  for(let index=0;index<slots.length;index++){
+   const candidate=slots[index];
+   if(!candidate){
+    // A seated CPed occupies a real scanner slot but has no walking body.
+    if(!busy&&!fighting&&hate&&this.acquireRiderThreat(p,index,hate))return;
+    continue;
+   }
+   if(candidate===p)continue;
    const foe=candidate==='player'?undefined:candidate;
    const type=foe?nativePedType(pedTypeName(foe)):PED_TYPE_PLAYER1;
    if(type===undefined||!((hate|dislike)&(1<<type))||(foe?foe.health:this.sim.player.health)<=0)continue;
    if(foe&&(this.sameScriptGroup?.(p,foe)||p.party&&p.party===foe.party))continue;
    if(this.sharesPlayerGroup(p,foe))continue;
-   const q=foe?foe.actor.player.position:this.sim.player.position;
-   if(!this.seesForAcquaintance(p,state.heading,Math.hypot(q.x-state.position.x,q.z-state.position.z),foe))continue;
+   if(!this.seesForAcquaintance(p,state.heading,'cached',foe))continue;
    const dm=this.threatDecisionMaker(p);
    if(!dm)return;
    // MANSIO1 assigns separate rows to the two groups its civilians fear.
@@ -1381,6 +1397,35 @@ export class WorldPedestrians {
    p.acquaintanceScan=ACQUAINTANCE_RAISED_SCAN_SECONDS;
    return;
   }
+ }
+ riderMeleeHead?:(rider:SeatedEnemy)=>Vec3|undefined;
+ riderMeleeContact?:(rider:SeatedEnemy,attacker:Pedestrian)=>{hitSpheres():readonly PedHitSphere[];hit(damage:number,weapon:number):boolean}|undefined;
+ scannedRider?:(observer:Pedestrian,index:number)=>RiderReference|undefined;
+ private acquireRiderThreat(p:Pedestrian,index:number,hate:number){
+  if(p.weapon?.info.fire!=='instant'||!p.gunState||p.event)return false;
+  const resolve=this.scannedRider?.(p,index),target=resolve?.();
+  if(!resolve||target?.kind!=='seat'||!(hate&(1<<target.pedType))||this.sameScriptGroup?.(p,target.ped))return false;
+  if(!this.clearAcquaintanceRay(p,target.origin,false,false))return false;
+  const type=EVENT.acquaintancePedHate;
+  const task=makeDecision(this.threatDecisionMaker(p),type,RELATIONSHIP.threat,false,()=>this.damageRandom.next()/32768);
+  if(task!==TASK.killPedOnFoot&&task!==TASK.killPedIfAppropriate&&task!==TASK.killPedOnFootStealth)return false;
+  // Keep this separate from retaliation with no walking foe, which targets CJ.
+  this.noteEvent(p,type);
+  this.replaceResponse(p,{type,rider:{resolve,until:this.clock+KILL_PED_ON_FOOT_SECONDS}});
+  p.acquaintanceScan=ACQUAINTANCE_RAISED_SCAN_SECONDS;
+  return true;
+ }
+ private resolveRiderThreat(p:Pedestrian){
+  const response=p.event?.rider;if(!response)return;
+  const target=response.resolve();
+  if(this.clock>=response.until||p.health<=0||p.down>0||p.flee>0||p.retaliate>0||p.follow||this.hasScriptTask(p)||
+     p.weapon?.info.fire!=='instant'||!p.gunState||!target||target.kind!=='pending'&&this.sameScriptGroup?.(p,target.ped)){
+   p.event=undefined;return;
+  }
+  if(target.kind==='pending')return;
+  if(target.kind==='seat')return target;
+  p.event=undefined;
+  if(target.ped.health>0&&this.people.includes(target.ped))this.killPedOnFoot(p,target.ped,EVENT.acquaintancePedHate);
  }
  // CPedGroups::AreInSameGroup (Android 0x5a697c) reads membership slots.
  // SET_GROUP_MEMBER takes effect before the follow task starts.
@@ -1494,25 +1539,47 @@ export class WorldPedestrians {
    if(dm&&this.takesPriority(p,alert.type,foe))this.respondToThreat(p,foe,dm,this.relationshipTo(p,foe),alert.type);
   }
  }
- /** The observer's native XYZ origin for CPedIntelligence::CanSeeEntityWithLights. */
- playerVisibleInLight?:(observer:Vec3)=>boolean;
+ /** Seated ped matrix in native XYZ, shared with the ped scanner. */
+ playerSeatOrigin?:()=>Vec3|undefined;
+ playerVisibleInLight?:(observer:Vec3,target:Vec3)=>boolean;
  /** CPedAcquaintanceScanner::FindClosestAcquaintance's tests for the player as the candidate (iOS 0x1003566e8): within the
   * scanner's radius (a gang ped's seeing range, 40) and its 40-unit cap; in front (dot > ms_fThresholdDotProduct, 0),
   * unless either is in a vehicle; and a line clear of buildings and objects from 0.75 above the ped's origin to 0.75
   * above his (a unit lower while he ducks). Only a player target gets the additional lighting check. */
- private seesForAcquaintance(p:Pedestrian,heading:number,distance:number,target?:Pedestrian){
+ private seesForAcquaintance(p:Pedestrian,heading:number,distance:number|'cached',target?:Pedestrian){
   if(!target&&this.law?.native.everybodyBackOff)return false;
-  const maxRange=senseRange(nativePedType(pedTypeName(p)),p.ranges?.sense);
-  if(distance>Math.min(maxRange,GANG_SEEING_RANGE))return false;
   const q=p.actor.player.position,t=target?target.actor.player.position:this.sim.player.position;
-  const targetOnFoot=target?true:this.sim.playerCollider.isEnabled()&&this.sim.playerBody.isEnabled();
+  const seat=target?undefined:this.playerSeatOrigin?.();
+  // CEntityScanner (Android 0x5aa00c–70) applies the sense range on refresh.
+  // Until then, a cached candidate only needs to pass the live 40 m sight test.
+  if(distance!=='cached'){
+   const maxRange=senseRange(nativePedType(pedTypeName(p)),p.ranges?.sense);
+   if((seat?Math.hypot(seat.x-q.x,seat.y+q.z):distance)>Math.min(maxRange,GANG_SEEING_RANGE))return false;
+  }
+  // Android sets bInVehicle at SetDriver (0x646d14), clears it at SetPedOut
+  // (0x64675c). Door animations and attachments can also disable collision.
+  const targetOnFoot=target?true:this.playerSeatOrigin?!seat:this.sim.playerCollider.isEnabled()&&this.sim.playerBody.isEnabled();
   if(targetOnFoot&&(t.x-q.x)*Math.sin(heading)+(t.z-q.z)*Math.cos(heading)<=0)return false;
-  if(!target&&this.playerVisibleInLight&&!this.playerVisibleInLight({x:q.x,y:-q.z,z:q.y+PED_ORIGIN_HEIGHT}))return false;
+  // CanPedTargetPed (Android 0x59d084–13c) measures from the observer's origin to
+  // the target's eye, including elevation and ducking. Only the sight ray starts higher.
   const crouched=target?target.actor.player.crouched:this.sim.player.crouched;
-  // From the ped's origin (a unit above its feet) + 0.75 to the target's, a unit lower while he ducks.
-  const from={x:q.x,y:q.y+PED_ORIGIN_HEIGHT+ACQUAINTANCE_EYE_HEIGHT,z:q.z},to={x:t.x,y:t.y+PED_ORIGIN_HEIGHT+ACQUAINTANCE_EYE_HEIGHT-(crouched?1:0),z:t.z};
+  return this.clearAcquaintanceRay(p,seat??this.nativeOrigin(target??'player'),crouched,!target);
+ }
+ private clearAcquaintanceRay(p:Pedestrian,at:Vec3,crouched:boolean,player:boolean){
+  const q=p.actor.player.position,origin=this.nativeOrigin(p),eye=pedSightPoint(at,crouched);
+  if(scannerDistanceSquared(origin,eye)>GANG_SEEING_RANGE**2)return false;
+  if(player&&this.playerVisibleInLight&&!this.playerVisibleInLight(origin,at))return false;
+  const from={x:q.x,y:origin.z+ACQUAINTANCE_EYE_HEIGHT,z:q.z},to={x:eye.x,y:eye.z,z:-eye.y};
   const dx=to.x-from.x,dy=to.y-from.y,dz=to.z-from.z,length=Math.hypot(dx,dy,dz);
-  return length<1e-3||!this.sim.world.castRay(new RAPIER.Ray(from,{x:dx/length,y:dy/length,z:dz/length}),length,true,RAPIER.QueryFilterFlags.ONLY_FIXED);
+  if(length<1e-3)return true;
+  const direction={x:dx/length,y:dy/length,z:dz/length};
+  if(!this.isSeeThrough)return !this.sim.world.castRay(new RAPIER.Ray(from,direction),length,true,RAPIER.QueryFilterFlags.ONLY_FIXED);
+  // CanPedTargetPed (Android 0x59d158–184) tests buildings and objects with
+  // see-through enabled. Vehicles, other peds and dummies do not hide the target.
+  return !bulletLine(this.sim.world,from,direction,length,{
+   isShootThrough:this.isSeeThrough,
+   filter:c=>!isVehicleCollisionPart(c)&&(this.armedMoveObstacle?.(c,true)??(c.parent()?.isFixed()??true)),
+  });
  }
  /** CGroupEventHandler::IsKillTaskAppropriate (0x5F7A60): true if the attacker uses melee or ANY living member of the
   * group holds a gun (not melee). */
@@ -1569,7 +1636,7 @@ export class WorldPedestrians {
  }
  private answering(p:Pedestrian){return !!p.evade||!!p.carReact||this.persistentResponse(p);}
  private persistentResponse(p:Pedestrian){
-  if(p.event?.extinguish||p.event?.hassle||p.event?.stored?.hassle)return p.health>0;
+  if(p.event?.rider||p.event?.stored?.rider||p.event?.extinguish||p.event?.hassle||p.event?.stored?.hassle)return p.health>0;
   if(p.event?.type===EVENT.onFire)return p.health>0&&p.onFire>0;
   return !!p.partyCover||p.retaliate>0||p.flee>0||!!p.gunReact||!!p.duckTimer||!!p.gunAimPose||!!p.turnToFace||!!p.investigate||!!p.disturbance;
  }
@@ -3065,6 +3132,10 @@ export class WorldPedestrians {
    const head=ped.view.headPosition();
    return !!head&&head.y>rootHeight&&head.y<rootHeight+1.5;
   };
+  // RequirePistolWhip (0x616f84–9c) checks only a locked CPed. A
+  // negative rider handle has no walking collider, unlike an object lock
+  // which can still use the ordinary proximity scan.
+  if(locked!==undefined&&locked<0)return false;
   const target=locked===undefined?undefined:this.people.find(p=>p.collider.handle===locked);
   return target?valid(target):this.playerPedScanner.entities.some(valid);
  }
@@ -3251,7 +3322,7 @@ export class WorldPedestrians {
    }
    // Native Update makes one regular AddToPopulation call per frame. Serialize browser asset work
    // and back off only when no placement fits, to avoid repeatedly scanning the same empty band.
-   if(gameFrames<=0||!this.pathWindow||this.busy||now<this.nextCheck||creationBlocked||this.noCivilians())return;
+   if(gameFrames<=0||!this.pathWindow||this.busy||now<this.nextCheck||creationBlocked||this.ambientPopulationBlocked())return;
    if(!this.initialPopulationPending&&this.people.length>=(this.limits?.()?.total??26))return;
    this.busy=true;
    let filled=false;
@@ -3262,7 +3333,7 @@ export class WorldPedestrians {
    const paths=this.pathWindow;
    void paths.ready.then(async()=>{
     if(paths!==this.pathWindow)return;
-    if(this.disposed||hold||this.ambientCreationBlocked?.()||this.noCivilians())return;
+    if(this.disposed||hold||this.ambientCreationBlocked?.()||this.ambientPopulationBlocked())return;
     const center=this.populationCenter();
     const initial=this.initialPopulationPending;
     const followUpAttractor=async(created:boolean)=>{
@@ -4308,6 +4379,9 @@ export class WorldPedestrians {
   /** CPopulation::AddToPopulation returns before choosing any ambient type
    * while CGangWars::DontCreateCivilians is set. Attack waves spawn separately. */
   noCivilians:()=>boolean=()=>false;
+  // Android AddToPopulation (0x5bff24) checks the reduced traffic flag
+  // alongside turf wars. Keep existing peds and zone model streaming active.
+  private ambientPopulationBlocked(){return this.noCivilians()||CHEATS.isActive('reducedTraffic');}
   /** CPopulation::Update still manages existing peds during cutscene processing, but does not generate more. */
   ambientCreationBlocked?:()=>boolean;
   populationStreamingBlocked?:()=>boolean;
@@ -4322,7 +4396,7 @@ export class WorldPedestrians {
   gangResidencyBlocked?:()=>boolean;
   private populationAllows(type:'civilian'|'cop'|'dealer'|'gang'){
    const targets=this.pedTargets?.();
-   if(this.disposed||this.ambientCreationBlocked?.()||this.noCivilians()||this.pedTargets&&!targets)return false;
+   if(this.disposed||this.ambientCreationBlocked?.()||this.ambientPopulationBlocked()||this.pedTargets&&!targets)return false;
    const cap=this.limits?.()??{civilians:18,total:26};
    if(this.people.length>=cap.total)return false;
    if(type==='cop')return !this.dontCreateRandomCops?.()&&!this.gangWarFighting?.()&&!this.noPoliceZone?.()&&!targets?.noCops;
@@ -5576,7 +5650,7 @@ export class WorldPedestrians {
  giveSequence(ped:Pedestrian,orders:readonly ScriptedPedOrder[],repeat:boolean,sequence=true,start=0){
   if(ped.health<=0)return;
   if(ped.trainBoarding)this.cancelTrainBoarding(ped.trainBoarding.train,ped);
-  clearHassle(ped);ped.killResponse=undefined;
+  clearTargetResponse(ped);ped.killResponse=undefined;
   // CPedIntelligence::SetTaskDuringLife replaces the primary task, so whatever the ped was busy with stops:
   // an attractor it had queued for, and a road crossing it had begun.
   if(ped.attract)this.leaveAttractor(ped);
@@ -6396,7 +6470,7 @@ export class WorldPedestrians {
  /** Internal resets and FlushImmediately discard the primary task synchronously. */
  clearTasks(ped:Pedestrian,mode:'ordinary'|'immediate'='immediate'){
   if(ped.trainBoarding)this.cancelTrainBoarding(ped.trainBoarding.train,ped);
-  clearHassle(ped);ped.killResponse=undefined;
+  clearTargetResponse(ped);ped.killResponse=undefined;
   // Priority 2 stops the strike's own footwork immediately (0x614a88,
   // 0x610a34). A hit reaction from another actor is independent.
   if(mode==='immediate'){
@@ -7473,7 +7547,7 @@ export class WorldPedestrians {
   ped.decisionMaker=this.pedModelStats(ped.modelRef)?.decisionMaker??(ped.officer?1:2);
   // bKeepTasksAfterCleanUp: the ped carries on with what it was doing.
   if(keepTask)return;
-  clearHassle(ped);
+  clearTargetResponse(ped);
   // A released driver must not reserve or pull open the door after cleanup.
   if(ped.stealBack?.reclaim){
    endArrestDoor(ped.stealBack.reclaim.doors);
@@ -8873,7 +8947,12 @@ export class WorldPedestrians {
     // FightHitPed rejects CJ during TASK_SIMPLE_GET_UP.
     if(ped.view.inVehiclePose||body===this.sim.playerBody&&ped.gettingUp)return false;
     ped.view.update(ped.actor,1);
-    const contact=meleeSphereContact(probes,stage.radius,ped.view.hitSpheres());
+   }
+   // FightStrike (0x6122f8–310, 0x61236c) also checks the mounted
+   // spheres of a bike rider. Re-running the walker pose would unseat him.
+   const view=ped?.view??target.riderView;
+   if(view){
+    const contact=meleeSphereContact(probes,stage.radius,view.hitSpheres());
     if(!contact)return false;
     point=contact;
    }
@@ -9015,6 +9094,7 @@ export class WorldPedestrians {
    const ride=this.playerRide?.(),view=this.playerView?.(),{player}=this.sim;
    return {position:player.position,body:ride?.body??this.sim.playerBody,reachable:visible&&player.health>0&&this.playerOnFoot(),
     protectWantedPlayer:(this.law?.level??0)>0&&player.health>20,
+    riderView:ride?.bike&&view?.inVehiclePose?view:undefined,
     ped:ride?undefined:{actor:this.sim,view,down:this.sim.knockdown>0,gettingUp:this.sim.knockdown>0&&(view?.reactionName==='getup'||view?.reactionName==='getup_front')}};
   }
   /** A fist or a nightstick lands only on the ped's collision: a player shut inside a car, boat or aircraft has none
@@ -9045,36 +9125,45 @@ export class WorldPedestrians {
     }
    });
   }
+  private pistolWhipPlayerPosition(){
+   const seat=this.playerRide?.()?.bike&&this.playerSeatOrigin?.();
+   return seat?{x:seat.x,y:seat.z-PED_ORIGIN_HEIGHT,z:-seat.y}:this.sim.player.position;
+  }
   /** CTaskSimpleUseGun::RequirePistolWhip (TaskSimpleUseGun.cpp:193-227) for an NPC gunner: target alive, within 1
    * unit horizontally in front ±30°, head height between ped origin and ped origin + 1.5, and not floored. */
-  private canNpcPistolWhip(p:Pedestrian,foe:Pedestrian|undefined){
+  private canNpcPistolWhip(p:Pedestrian,foe:Pedestrian|undefined,rider?:SeatedEnemy){
    const state=p.actor.player,feet=state.position,rootHeight=feet.y+PED_ORIGIN_HEIGHT;
-   if(foe){
-    if(foe.health<=0||foe.down>0||!foe.body.isEnabled()||!foe.collider.isEnabled())return false;
-    const q=foe.actor.player.position,dx=q.x-feet.x,dz=q.z-feet.z;
-    if(dx*dx+dz*dz>=1)return false;
-    const sin=Math.sin(state.heading),cos=Math.cos(state.heading),forward=dx*sin+dz*cos;
-    if(forward<=0||Math.abs(dx*cos-dz*sin)>=forward/Math.sqrt(3))return false;
-    foe.view.update(foe.actor,1);const head=foe.view.headPosition();
-    return !!head&&head.y>rootHeight&&head.y<rootHeight+1.5;
-   }
-   if(this.sim.player.health<=0||this.sim.knockdown>0||!this.playerOnFoot()||!this.sim.playerCollider.isEnabled())return false;
-   const q=this.sim.player.position,dx=q.x-feet.x,dz=q.z-feet.z;
+   if(foe&&(foe.health<=0||foe.down>0||!foe.body.isEnabled()||!foe.collider.isEnabled()))return false;
+   if(!rider&&!foe&&(this.sim.player.health<=0||this.sim.knockdown>0||!this.playerOnFoot()))return false;
+   // RequirePistolWhip (0x617034–148) tests the target head and origin.
+   const q=rider?riderFeet(rider):foe?foe.actor.player.position:this.pistolWhipPlayerPosition();
+   const dx=q.x-feet.x,dz=q.z-feet.z;
    if(dx*dx+dz*dz>=1)return false;
    const sin=Math.sin(state.heading),cos=Math.cos(state.heading),forward=dx*sin+dz*cos;
    if(forward<=0||Math.abs(dx*cos-dz*sin)>=forward/Math.sqrt(3))return false;
-   const head=this.playerView()?.headPosition();
-   return head?head.y>rootHeight&&head.y<rootHeight+1.5:q.y+1.6>rootHeight&&q.y+1.6<rootHeight+1.5;
+   if(foe)foe.view.update(foe.actor,1);
+   const head=rider?this.riderMeleeHead?.(rider):foe?foe.view.headPosition():this.playerView()?.headPosition();
+   if(head)return head.y>rootHeight&&head.y<rootHeight+1.5;
+   return !rider&&!foe&&q.y+1.6>rootHeight&&q.y+1.6<rootHeight+1.5;
+  }
+  private startNpcPistolWhip(p:Pedestrian,target?:Pedestrian,rider?:SeatedEnemy){
+   if(p.gunState?.reload||(p.gunState?.pause??0)>0||!this.canNpcPistolWhip(p,target,rider))return false;
+   const crouched=p.actor.player.crouched,clip=crouched?'gun_butt_crouch':'gun_butt';
+   if(!p.view.hasReaction(clip))return false;
+   p.view.setWeaponAim();p.view.setWeaponPose();p.view.playMeleeReaction(clip);
+   p.pistolWhip={time:0,struck:false,duration:p.view.reactionDuration(clip)??.65,crouched,target,rider};
+   return true;
   }
   /** CTaskSimpleUseGun PISTOLWHIP execution (TaskSimpleUseGun.cpp:475-496): plays GUN_BUTT / GUN_BUTT_crouch, strikes
    * on frame 7 (NATIVE_PISTOL_WHIP_STAGE), and turns toward the target without firing a round. */
-  private stepNpcPistolWhip(p:Pedestrian,dt:number){
+  private stepNpcPistolWhip(p:Pedestrian,dt:number,rider?:SeatedEnemy){
    const whip=p.pistolWhip;if(!whip)return false;
+   if(whip.rider?.ped!==rider?.ped||whip.rider?.body!==rider?.body){clearPistolWhip(p);return false;}
    if(p.health<=0||p.down>0||p.view.gettingHit){p.pistolWhip=undefined;return false;}
    p.view.setWeaponAim();p.view.setWeaponPose();
    const foe=whip.target&&whip.target.health>0&&this.people.includes(whip.target)?whip.target:undefined;
    if(whip.target&&!foe){p.pistolWhip=undefined;return false;}
-   const targetPos=foe?foe.actor.player.position:this.sim.player.position;
+   const targetPos=rider?riderFeet(rider):foe?foe.actor.player.position:this.pistolWhipPlayerPosition();
    const state=p.actor.player,dx=targetPos.x-state.position.x,dz=targetPos.z-state.position.z;
    if(dx||dz)state.heading=turnToward(state.heading,Math.atan2(dx,dz),dt,p.headingChange);
    whip.time+=dt;
@@ -9086,12 +9175,14 @@ export class WorldPedestrians {
     if(dist<=reach&&inStrikeCone(dx,dz,Math.sin(state.heading),Math.cos(state.heading))){
      // UseGun creates a temporary Fight for the contact frame (0x615148).
      // Both rows use the same probes and damage. Only the move index differs.
-     const target=this.npcMeleeTarget(foe);
+     const contact=rider&&this.riderMeleeContact?.(rider,p);
+     const target=rider?{position:targetPos,body:rider.body,reachable:!!contact,riderView:contact}:this.npcMeleeTarget(foe);
      const move=state.crouched?1:0,{damage}=NATIVE_PISTOL_WHIP_STAGE;
      if(target.reachable&&this.npcStrikeContact(p,target,NATIVE_PISTOL_WHIP_STAGE,probes)&&
-        !this.meleeBlocked(p,target,'PISTOL_WHIP',move,weapon)){
+        (rider||!this.meleeBlocked(p,target,'PISTOL_WHIP',move,weapon))){
       this.npcStrikeSound(p);
-      if(foe)this.strikeFoe(p,foe,'pistolWhip',damage,weapon);
+      if(rider){if(contact?.hit(damage,weapon))this.onMeleeHit?.(targetPos,false);}
+      else if(foe)this.strikeFoe(p,foe,'pistolWhip',damage,weapon);
       else if(this.damagesPlayer(p,weapon)&&this.sim.damagePlayer(damage,false,{
        weapon,from:{x:state.position.x,z:state.position.z},attackerHandle:p.collider.handle,
        pistolWhip:true,friendly:this.friendlyWithPlayer(p),
@@ -9759,13 +9850,6 @@ export class WorldPedestrians {
     const check=()=>this.guardSight(p,foe,guard,cars);
     return {eye,aim,offset,distance,get visible(){return check();},targetHandle:foe?.body.handle};
    }
-   // LineOfSightClearForAttack passes peds=false: bystanders do not block the line.
-   const bodies=this.bodyHandles;
-   const hit=distance>0?this.sim.world.castRay(
-    new RAPIER.Ray(eye,offset.clone().normalize()),distance+.5,true,RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,undefined,p.collider,p.body,c=>{
-     const body=c.parent();
-     return !body||!bodies.has(body.handle);
-    }):null;
    let targetBody=vehicleBody;
    if(!targetBody&&!foe){
     targetBody=this.playerRide?.()?.body;
@@ -9777,14 +9861,34 @@ export class WorldPedestrians {
      }
     }
    }
-   // Bystander filtering skips the foe's collider, and seated players disable their own collider. A ray through a
-   // gap in the target vehicle, such as a car window, can reach them without hitting the body.
-   const unobstructed=!hit||hit.timeOfImpact>=distance;
-   // At arm's length Rapier can miss a nearly axis-aligned capsule ray
-   // even with the endpoint inside CJ. Keep any closer obstruction.
-   const visible=targetBody?unobstructed||hit.collider.parent()?.handle===targetBody.handle:
-    foe?unobstructed:hit?.collider.handle===this.sim.playerCollider.handle||
-     unobstructed&&this.sim.playerBody.isEnabled()&&this.sim.playerCollider.isEnabled()&&this.sim.playerCollider.containsPoint(aim);
+   const bodies=this.bodyHandles;
+   let visible:boolean;
+   if(targetBody||foe){
+    // LineOfSightClearForAttack (0x61ce2c–80) ignores the occupant's
+    // vehicle and all pedestrians. Actual shots still hit bystanders and panels.
+    const hit=distance>0?bulletLine(this.sim.world,eye,offset.clone().normalize(),distance,{
+     excludeCollider:p.collider,excludeBody:p.body,isShootThrough:this.isSeeThrough,
+     filter:c=>{
+      const body=c.parent();
+      // Unattached static colliders also block sight. Placed objects and
+      // dummies have rigid bodies and can use the world classification.
+      if(!body)return true;
+      if(body.handle===this.sim.playerBody?.handle||body.handle===targetBody?.handle||bodies.has(body.handle))return false;
+      return this.armedMoveObstacle?.(c,true)??true;
+     },
+    }):null;
+    visible=!hit||hit.timeOfImpact>=distance;
+   }else{
+    const hit=distance>0?this.sim.world.castRay(
+     new RAPIER.Ray(eye,offset.clone().normalize()),distance+.5,true,RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,undefined,p.collider,p.body,c=>{
+      const body=c.parent();
+      return !body||!bodies.has(body.handle);
+     }):null;
+    // At arm's length Rapier can miss a nearly axis-aligned capsule ray
+    // even with the endpoint inside CJ. Keep any closer obstruction.
+    visible=hit?.collider.handle===this.sim.playerCollider.handle||
+     (!hit||hit.timeOfImpact>=distance)&&this.sim.playerBody.isEnabled()&&this.sim.playerCollider.isEnabled()&&this.sim.playerCollider.containsPoint(aim);
+   }
    // Only an explicit vehicle target is a vehicle lock. The ride used in
    // the visibility test does not replace a pedestrian targeted by name.
    return {eye,aim,offset,distance,visible,targetHandle:vehicleBody?.handle??foe?.body.handle};
@@ -11390,6 +11494,9 @@ export class WorldPedestrians {
    });
    // CTaskComplexKillPedOnFoot aims at its threat (TaskAllocatorKillThreatsBasic hands a group member the leader's
    // attacker): a retaliating ped's live foe, otherwise the player. A follower never turns its gun on him.
+   const riderEnemy=p.event?.rider?this.resolveRiderThreat(p):undefined;
+   // The original rider may disappear or dismount before the contact frame.
+   if(p.pistolWhip?.rider&&(!riderEnemy||riderEnemy.ped!==p.pistolWhip.rider.ped||riderEnemy.body!==p.pistolWhip.rider.body))clearPistolWhip(p);
    const gunFoe=p.retaliate>0&&p.foe&&p.foe.health>0?p.foe:undefined;
    // CTaskComplexSeekEntityAiming aims (ControlGun AIM) standing, or seeking within its aim radius; out of it, its gun
    // is put away (END_LEISURE).
@@ -11478,6 +11585,18 @@ export class WorldPedestrians {
     }
    }else if(carAttack){
     p.view.setWeaponAim();p.view.setWeaponPose();
+   }else if(riderEnemy&&!killTaskPaused){
+    const position=riderFeet(riderEnemy);
+    spot=this.spotTarget(p,position,cars,undefined,riderEnemy.body);
+    shotTarget='ped';
+    const fight=p.gunFight??={shooting:false,lastAttack:-Infinity};
+    fight.shooting=spot.visible&&armedAttack(fight.shooting,this.clock-fight.lastAttack,p.weapon!.info.targetRange,
+     !!p.flags?.stayInSamePlace,state.position,state.heading,{position,previous:position});
+    gunHold=0;gunHeading=spot.offset;
+    gunEngaged=fight.shooting&&spot.distance<p.weapon!.info.weaponRange;
+    if(p.pistolWhip){this.stepNpcPistolWhip(p,dt,riderEnemy);gunEngaged=false;}
+    else if(gunEngaged&&this.startNpcPistolWhip(p,undefined,riderEnemy))gunEngaged=false;
+    if(gunEngaged){poseForGun(p,p.weapon!);this.aimGun(p,spot.offset,spot.aim);}
    }else if(!killTaskPaused&&!p.officer&&this.holdsGun(p)&&p.health>0&&p.down===0&&(p.retaliate>0||p.turfFoe||p.pistolWhip)&&(gunFoe||!p.follow&&this.sim.player.health>0)){
     shotTarget=gunFoe?'ped':'player';
     const attack:GuardAttack|undefined=p.order?.kind==='killPed'?
@@ -11516,15 +11635,7 @@ export class WorldPedestrians {
     else if(p.pistolWhip){this.stepNpcPistolWhip(p,dt);gunHold=0;gunEngaged=false;}
     else if(gunEngaged||attack?.finishing){
      // CTaskSimpleGunControl::ProcessPed (0x6257A1): pistol whip instead of shooting a standing target within 1 m.
-     const readyForBurst=!p.gunState?.reload&&!(p.gunState?.pause&&p.gunState.pause>0);
-     if(gunEngaged&&readyForBurst&&this.canNpcPistolWhip(p,gunFoe)){
-      const clip=state.crouched?'gun_butt_crouch':'gun_butt';
-      if(p.view.hasReaction(clip)){
-       p.view.setWeaponAim();p.view.setWeaponPose();p.view.playMeleeReaction(clip);
-       p.pistolWhip={time:0,struck:false,duration:p.view.reactionDuration(clip)??.65,crouched:state.crouched,target:gunFoe};
-       gunHold=0;gunEngaged=false;
-      }
-     }
+     if(gunEngaged&&this.startNpcPistolWhip(p,gunFoe)){gunHold=0;gunEngaged=false;}
      if(gunEngaged||attack?.finishing){
       gunHold=0;gunHeading=spot.offset;
       // RequirePistolWhip precedes the contact check (0x617a3c–80).
@@ -11695,15 +11806,7 @@ export class WorldPedestrians {
      }
      if(p.pistolWhip){this.stepNpcPistolWhip(p,dt);policeSpeed=0;engaged=false;}
      else if(shooting&&p.weapon&&distance<p.weapon.info.weaponRange){
-      const readyForBurst=!p.gunState?.reload&&!(p.gunState?.pause&&p.gunState.pause>0);
-      if(readyForBurst&&onFoot&&this.canNpcPistolWhip(p,undefined)){
-       const clip=state.crouched?'gun_butt_crouch':'gun_butt';
-       if(p.view.hasReaction(clip)){
-        p.view.setWeaponAim();p.view.setWeaponPose();p.view.playMeleeReaction(clip);
-        p.pistolWhip={time:0,struck:false,duration:p.view.reactionDuration(clip)??.65,crouched:state.crouched};
-       }
-      }
-      if(!p.pistolWhip){
+      if(!this.startNpcPistolWhip(p)){
        engaged=true;poseForGun(p,p.weapon);this.aimGun(p,offset,aim);
        if(!state.crouched){
         gunMoveControl=gunMoveFor(p,p.weapon);
