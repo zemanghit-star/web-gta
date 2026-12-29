@@ -11,12 +11,18 @@
  *
  * Vectors are native (z up); speeds are units per 1/50 s. The ped position is the collision centre, one unit above the
  * feet. Approximations, recorded in docs/FIDELITY_AUDIT.md:
- * - CStats::GetFatAndMuscleModifier is a retail stub: STAT_MOD_0 (climb reach) is 0 and STAT_MOD_1 (climb animation
- *   speed) is 1, the values for an unmodified body.
  * - ProcessPed eases toward the next hold by a quarter of the gap per frame; the browser steps at 60 Hz, so the quarter
  *   is applied at the PC frame limiter's 30 fps rate.
- * - Entities are scanned in the collision query's order rather than the sector lists' order. Physical climb entities
- *   other than boats (moving objects, stopped trains) are not grabbed. */
+ * - Entities are scanned in the collision query's order rather than the sector lists' order. */
+
+/** CStats::GetFatAndMuscleModifier modes 0 and 1 (Android 0x4bfb30, 0x4bfe04). */
+export function climbReachTier(fat:number){return fat>800?2:fat>400?1:0;}
+function climbAnimSpeed(fat:number,muscle:number){
+ const f=Math.fround;
+ const excess=Math.max(0,f(f(f(fat)-200)/800));
+ const strength=f(f(f(f(muscle)-50)*f(.2))/950);
+ return Math.max(f(.7),f(f(1+excess*f(-.4))+strength));
+}
 
 export type V3={x:number;y:number;z:number};
 /** eClimbHeights. */
@@ -56,7 +62,7 @@ interface MovingClimbHold{
  speedAt(target:V3):V3;
 }
 export interface ClimbEntity{
- kind:'building'|'object'|'vehicle'|'boat';
+ kind:'building'|'object'|'vehicle'|'boat'|'train';
  trackHold?:(hold:ClimbHold)=>MovingClimbHold;
 }
 export interface ClimbSphere{center:V3;radius:number}
@@ -135,9 +141,8 @@ export function initialClimbHeight(hold:V3,ped:V3,inAir:boolean):ClimbHeight{
 export interface ClimbAssociation{clip:ClimbClip;time:number;step:number;blend:number;delta:number;playing:boolean;speed:number}
 const LOOPED=new Set<ClimbClip>(['CLIMB_idle']),FINISH_AUTO_REMOVE=new Set<ClimbClip>(['CLIMB_Stand_finish','CLIMB_jump2fall']);
 export interface ClimbPedState extends ClimbPed{moveSpeed:V3;isPlayer:boolean}
-/** `autoClimb`: the mobile ports' Auto Climb (MOB_ATC), the stick pushed forward past half, which climbs on as the jump
- * button held does (the iOS port's CTaskSimpleClimb asks GetJump() || its AutoClimb check where the PC asks GetJump()). */
-export interface ClimbPad{jump:boolean;jumpJustDown:boolean;exitVehicle:boolean;autoClimb?:boolean}
+// Android reads GetAutoClimb as an alternative to holding jump and GetAbortClimb to release the ledge.
+export interface ClimbPad{jump:boolean;jumpJustDown:boolean;exitVehicle:boolean;autoClimb?:boolean;abortClimb?:boolean}
 /** CTaskSimpleClimb uses the current world-space handhold throughout the animation. */
 export class NativeClimbTask<E extends ClimbEntity=ClimbEntity>{
  finished=false;invalid=false;
@@ -146,8 +151,7 @@ export class NativeClimbTask<E extends ClimbEntity=ClimbEntity>{
  anim?:ClimbAssociation;
  /** The standing, the in-air and the landing flags the finish leaves on the ped. */
  standing=false;
- /** GetFatAndMuscleModifier(STAT_MOD_1). */
- animSpeed=1;
+ playerBuild?:()=>{fat:number;muscle:number}|undefined;
  private readonly movingHold?:MovingClimbHold;
  constructor(readonly entity:E,readonly hold:ClimbHold,height:ClimbHeight,readonly force=false,readonly durations:Readonly<Record<ClimbClip,number>>){
   this.heightForAnim=height;
@@ -174,7 +178,7 @@ export class NativeClimbTask<E extends ClimbEntity=ClimbEntity>{
   a.time=total;
   if(FINISH_AUTO_REMOVE.has(a.clip))a.delta=-4;
  }
- private startAnim(){
+ private startAnim(isPlayer:boolean){
   switch(this.heightForAnim){
   case CLIMB.GRAB:
    this.anim=this.anim?this.blend('CLIMB_idle',4):this.blend('CLIMB_jump',8);
@@ -192,7 +196,12 @@ export class NativeClimbTask<E extends ClimbEntity=ClimbEntity>{
   }
   this.changeAnimation=false;
   const a=this.anim;
-  if(a&&a.playing&&(a.clip==='CLIMB_Pull'||a.clip==='CLIMB_Stand'||a.clip==='CLIMB_jump_B'))a.speed=this.animSpeed;
+  // Android 0x67e6d4 checks that the association is already playing.
+  // A paused low stand and the initial jump keep their normal speed.
+  if(isPlayer&&a?.playing&&(a.clip==='CLIMB_Pull'||a.clip==='CLIMB_Stand'||a.clip==='CLIMB_jump_B')){
+   const body=this.playerBuild?.();
+   if(body)a.speed=climbAnimSpeed(body.fat,body.muscle);
+  }
  }
  /** MakeAbortable: the association fades out and the ped drops. */
  abort(ped:ClimbPedState){
@@ -205,7 +214,7 @@ export class NativeClimbTask<E extends ClimbEntity=ClimbEntity>{
  }
  testForVault(world:ClimbWorld<E>,ped:ClimbPed){
   const at=add(this.hold.position,climbOffset3D(CLIMB_OFFSETS.atEdge,this.hold.heading));
-  return this.entity.kind!=='vehicle'&&this.entity.kind!=='boat'&&!scanToGrab(world,ped,'vault',false,{position:at,heading:0},at);
+  return this.entity.kind!=='vehicle'&&this.entity.kind!=='boat'&&this.entity.kind!=='train'&&!scanToGrab(world,ped,'vault',false,{position:at,heading:0},at);
  }
  private offset():Offset{
   switch(this.heightForPos){
@@ -222,7 +231,7 @@ export class NativeClimbTask<E extends ClimbEntity=ClimbEntity>{
   if(!this.anim||this.changeAnimation){
    // Android ProcessPed 0x67dac4 checks the height after StartAnim. A low
    // ledge starts at STANDUP. The later CLIMB_jump handoff skips this call.
-   this.startAnim();
+   this.startAnim(ped.isPlayer);
    if(ped.isPlayer){
     if(this.heightForAnim===CLIMB.PULLUP)say?.('strain');
     else if(this.heightForAnim===CLIMB.STANDUP)say?.('strainExhale');
@@ -283,7 +292,7 @@ export class NativeClimbTask<E extends ClimbEntity=ClimbEntity>{
   if(a&&a.blend===1){
    const total=this.durations[a.clip],advance=()=>{this.heightForAnim=this.heightForAnim+1 as ClimbHeight;this.changeAnimation=true;};
    switch(a.clip){
-   case 'CLIMB_jump':if(total<=a.step+a.time){if(this.force||pad?.jump||pad?.autoClimb)advance();this.startAnim();}break;
+   case 'CLIMB_jump':if(total<=a.step+a.time){if(this.force||pad?.jump||pad?.autoClimb)advance();this.startAnim(ped.isPlayer);}break;
    case 'CLIMB_idle':if(this.force||!pad||pad.jump||pad.autoClimb)advance();break;
    case 'CLIMB_Pull':case 'CLIMB_Stand':if(total===a.time)advance();break;
    case 'CLIMB_jump_B':if(total<=a.step+a.time)advance();break;
@@ -291,7 +300,7 @@ export class NativeClimbTask<E extends ClimbEntity=ClimbEntity>{
    }
   }
   const current=this.anim;
-  if(pad?.exitVehicle)this.abort(ped);
+  if(pad?.exitVehicle||pad?.abortClimb)this.abort(ped);
   else if(this.heightForPos!==CLIMB.STANDUP&&this.heightForPos!==CLIMB.VAULT||!current||!current.playing){
    if(this.heightForAnim===CLIMB.STANDUP&&this.heightForPos<CLIMB.STANDUP&&this.testForVault(world,ped))this.heightForAnim=CLIMB.VAULT;
   }else if(!this.testForStandUp(world,ped))this.abort(ped);

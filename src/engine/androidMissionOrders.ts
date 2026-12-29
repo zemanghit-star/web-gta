@@ -25,8 +25,8 @@ const fingerprints=new Map([
 const touchFingerprints=new Map([
  [11,601572919],[15,4270780613],[19,2990547164],[20,1133871053],[24,2176424862],[26,1304264308],
  [30,1292958570],[42,735529435],[46,431450034],[50,445992139],[51,4229748021],[54,3382797051],
- [71,267086188],[79,1182635220],[83,406663187],[86,3728804385],[89,3455721928],
- [95,462338663],[101,2615967010],[103,340270204],[104,3339885904],[112,4026314660],[118,3096637395],[120,1718407992],
+ [71,267086188],[72,1692535997],[74,784192230],[79,1182635220],[83,406663187],[86,3728804385],[89,3455721928],
+ [95,462338663],[99,3152048766],[100,1799003219],[101,2615967010],[103,340270204],[104,3339885904],[112,4026314660],[118,3096637395],[120,1718407992],
  [121,1582349971],[122,1992403539],[123,3198738449],[124,3443513559],[125,1530288699],[126,3995867285],[127,3227412983],
  [129,2965774416],[131,548913537],[133,2464303366]
 ]);
@@ -239,9 +239,32 @@ export function androidStreamedOrders(bytes:Uint8Array):MissionOrderRules|undefi
 // Android R3 reads widget 70 at the start and release checks. Let the
 // original script decide eligibility (vehicle, unlocks and mission flags).
 function offerStart(t:ScmThread){if(t.host?.game)t.host.game.pads.sideMission='start';}
+// Both mobile schools compare consecutive float32 speed vectors. Suppress
+// the small residual motion of a parked vehicle in the physics solver.
+function schoolVelocityChanged(t:ScmThread,i:ScmInstruction,handle:number,first:number){
+ const v=world(t,i,'getCarSpeedVector')(handle);
+ const stopped=Math.hypot(v.x,v.y,v.z)<.01;
+ let changed=false;
+ for(const [n,value] of [v.x,v.y,v.z].entries()){
+  const at=(first+n)*4,current=stopped?0:Math.fround(value);
+  if(t.locals.getFloat32(at,true)!==current)changed=true;
+  t.locals.setFloat32(at,current,true);
+ }
+ return changed;
+}
+
 function offerCancel(t:ScmThread){if(t.host?.game)t.host.game.pads.sideMission='cancel';}
 /** Touch-only changes to threads in MAIN. The entry can also be a saved instruction pointer. */
 export function androidMainOrders(space:Uint8Array,entry:number):MissionOrderRules|undefined{
+ // Android MOB_SF +195864 offers call 32 after passing Driving School.
+ // Keep the existing school and one-shot checks, skipping only the
+ // desktop prerequisite to have bought Verdant Meadows.
+ if(entry>=183092&&entry<185154&&fingerprint(space.subarray(183092,185154))===3692582948){
+  return new Map<number,Adjustment>([
+   [183973,(_,i)=>{i.parameters[0].value=0;}],
+   [183977,(_,i)=>{i.end=183991;}],
+  ]);
+ }
  // MOB_RAN +200682 on Android marks call 2 handled and falls through to
  // call 3 without starting a ring or consuming an answer. Keep both tests
  // above +188798 and let an already ringing call finish normally.
@@ -280,6 +303,7 @@ const sceneSkipChecks=new Map([
  [54,[1653,1733]], // FARLIE4
  [59,[3936,8401,13841,17383,19078,28436]], // SYN2
  [61,[2829,2956,3083,3151,3322,6585,13583,13651]], // SYND4
+ [74,[9024]], // ZERO4
  [84,[3381]], // CASINO1
  [85,[5056,5206,5304,5484,5612,6938,7066,7148,7230,7358,7469,7591,7702,7824,
       9325,9463,15049,15295,15363,19878,20124,20192]], // CASINO2
@@ -338,6 +362,15 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
    if(i.name!==anchor||anchor==='GOTO_IF_FALSE'&&!t.condition)return;
    i.name='WAIT';i.opcode=1;i.parameters=[{type:4,value:100}];
    if(resume!==undefined)i.end=t.base+resume;
+  });
+ }
+ // Mobile inserts a wait after an assignment, just before branches merge.
+ // Preserve that write and yield only on the path that performs it.
+ function waitAfterAssignment(at:number,ms:number){
+  rules.set(at,(t,i)=>{
+   if(i.name!=='SET_LVAR_INT')return;
+   t.writeInt(i.parameters[0],t.readInt(i.parameters[1]));
+   i.name='WAIT';i.opcode=1;i.parameters=[{type:5,value:ms}];
   });
  }
  // Mobile mission settings. Keep the desktop challenges on
@@ -428,7 +461,18 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
    });
    break;
   }
-  case 71:{
+  case 71:{ // DSKOOL
+   literal('DO_FADE',[1713],0,1000);
+   literal('DO_FADE',[3304,3661],0,150);
+   // Android +30887 starts the lesson above speed 1, including a rolling car
+   // with neither pedal held. +5068 compares velocity samples for the 360.
+   rules.set(31258,(t,i)=>{i.opcode=0;i.end=t.base+31281;});
+   literal('IS_FLOAT_VAR_GREATER_THAN_NUMBER',[31285],1,1);
+   rules.set(4833,(t,i)=>{
+    if(schoolVelocityChanged(t,i,t.readInt({type:2,value:792}),69)){
+     i.parameters[0].value=0;i.end=t.base+4849; // Keep the timer check.
+    }else{i.opcode=0;i.end=t.base+4863;}
+   });
    // On Android lesson 11 unlocks 14. Browse the same sequence in both
    // directions. A desktop save currently on 13 can still finish it.
    const mobileLessons=(t:ScmThread)=>t.readInt({type:2,value:212})!==13;
@@ -441,11 +485,87 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
    // Driving school shares the timer between the two course directions.
    literal('SET_VAR_INT',[8357,16967],1,7000);
    literal('SET_VAR_INT',[12001],1,13000);
+   // The 180 (Android +35401) widens the arc of five cones at the turn.
+   literal('SET_VAR_FLOAT',[36786],1,8.8);
+   // The 90 (Android +14071, +14139) parks the two Banshees 14 m apart.
+   literal('ADD_VAL_TO_FLOAT_VAR',[13481],1,7);
+   literal('SUB_VAL_FROM_FLOAT_VAR',[13549],1,7);
+   // Burn and Lap (Android +11609, +11689, +11792) announces the
+   // final lap after two circuits and finishes on the third crossing.
+   literal('IS_NUMBER_GREATER_THAN_INT_VAR',[11072],0,2);
+   literal('IS_INT_VAR_EQUAL_TO_NUMBER',[11152],1,3);
+   literal('IS_NUMBER_GREATER_THAN_INT_VAR',[11255],0,3);
+   // Wheelie Weave adds 10 m to the target Y for both the highlighted
+   // box and the distance grade (Android +16558…+16580, +16781).
+   for(const [at,index] of [[15860,2],[16061,3]])rules.set(at,(t,i)=>{
+    i.parameters[index]={type:6,value:t.readFloat(i.parameters[index])+10};
+   });
    // Android checks 11 grades for each reward car. After global 101
    // passes, go straight to 102. Keep global 92's lesson and score.
    for(const [at,next] of [[24773,24798],[25021,25046],[25269,25294]]){
     rules.set(at,(t,i)=>{if(i.name==='GOTO_IF_FALSE'&&t.condition)i.end=t.base+next;});
    }
+   break;
+  }
+  case 72:{ // ZERO1, Android +692…+872 totals four 40-point aerials.
+   literal('SET_LVAR_INT',[692,699,706,713],1,40);
+   rules.set(877,(_,i)=>{if(i.name==='SET_VAR_INT')i.opcode=0;});
+   // Skip jumps over the whole rooftop briefing, then leaves the live defence alone.
+   before(3272,'SET_LVAR_INT','SKIP_CUTSCENE_START_INTERNAL',{type:1,value:-4656});
+   rules.set(4656,(t,i)=>{if(i.name==='IF')t.sceneSkipIp=undefined;});
+   // At the end Android polls Skip after each audio wait. Two sites also clear the print.
+   const clearAudio=SCM_GAME_COMMANDS.get(scmOpcode('CLEAR_MISSION_AUDIO'))!;
+   for(const at of [15788,15880,15941,16098,16168,16235,16305,16588,16725,16953])rules.set(at,(t,i)=>{
+    if(i.name!==(at===15941?'IF':'GOTO'))return;
+    t.compareSceneSkip(world(t,i,'isCutsceneSkipButtonBeingPressed')(),false);
+    if(!t.condition)return;
+    t.locals.setInt32(177*4,10,true);
+    if(at===15941||at===16168)t.host?.game?.messages.clearMessages(false);
+    clearAudio(t,[{type:4,value:1}],i,0);
+   });
+   break;
+  }
+  case 73:{ // ZERO2, Android +685, +2996 and +7327.
+   literal('SET_LVAR_FLOAT',[685],1,169);
+   literal('SET_VAR_INT',[695],1,169);
+   // After giving a courier vehicle its proofs, Android +1614 lets it
+   // settle before mounting the driver. Check again before assigning the wander.
+   rules.set(1565,(t,i)=>{
+    if(i.name!=='SET_CAR_PROOFS')return;
+    SCM_GAME_COMMANDS.get(i.opcode)!(t,i.parameters,i,0);
+    i.name='WAIT';i.opcode=1;i.parameters=[{type:5,value:500}];
+   });
+   for(const [at,index] of [[1584,0],[1728,1]])rules.set(at,(t,i)=>{
+    if(i.name!==(index?'TASK_CAR_DRIVE_WANDER':'CREATE_RANDOM_CHAR_AS_DRIVER'))return;
+    const car=t.readInt(i.parameters[index]);
+    if(!world(t,i,'vehicleExists')(car)||world(t,i,'vehicleIsDeadForScript')(car))i.opcode=0;
+   });
+   // Above speed 1, movement costs ten fuel units each script tick,
+   // independently of the timed throttle drain. Reuse the web percentage
+   // calculation even when the plane is just gliding.
+   for(const [at,recount] of [[2938,2955],[7211,7228]])rules.set(at,(t,i)=>{
+    if(i.name!=='GOTO_IF_FALSE')return;
+    // On the return journey +7193 has already sampled the plane.
+    if(at===2938)t.locals.setFloat32(62*4,world(t,i,'vehicleSpeed')(t.readInt({type:3,value:34})),true);
+    if(!(t.locals.getFloat32(62*4,true)>1))return;
+    t.locals.setFloat32(59*4,t.locals.getFloat32(59*4,true)-10,true);
+    if(!t.condition){t.condition=true;i.end=t.base+recount;}
+   });
+   // Mobile drops the desktop rudder message but keeps the next help timer.
+   rules.set(3134,(_,i)=>{if(i.name==='PRINT_HELP')i.opcode=0;});
+   break;
+  }
+  case 74:{ // ZERO4
+   // Android +10903 advances the final camera hint without displaying Z4_H22.
+   rules.set(10869,(_,i)=>{if(i.name==='PRINT_HELP')i.opcode=0;});
+   // Android +23678 also accepts widget 71 in the dormant PS2-key check.
+   // Use the job Cancel button so the aircraft's Circle stays on Magnet.
+   rules.set(23634,(t,i)=>{
+    if(i.name!=='IS_PS2_KEYBOARD_KEY_JUST_PRESSED')return;
+    offerCancel(t);
+    i.name='IS_BUTTON_PRESSED';i.opcode=scmOpcode(i.name);
+    i.parameters=[{type:4,value:0},{type:4,value:BUTTON.rightShock}];
+   });
    break;
   }
   case 79:before(4178,'SET_CAR_HEADING','SET_CAR_HEALTH',125,2000);break;
@@ -514,10 +634,19 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
     i.name='PRINT_HELP';i.opcode=scmOpcode(i.name);
    });
    break;
-  case 101: // HEIST9 +11068 uses 0A6D HM9_49 0. Help leaves the dialogue channel free.
-   rules.set(11126,(_,i)=>{
+  case 99:waitAfterAssignment(3850,1000);break; // HEIST4 +3857 after the introduction
+  case 100:waitAfterAssignment(6786,100);break; // HEIST5 +6846 after mounting the gun
+  case 101: // HEIST9 +11068 (goggles) and +40371 (parachute) use timed help, leaving dialogue free.
+   for(const at of [11126,40420])rules.set(at,(_,i)=>{
     if(i.name!=='PRINT_NOW')return;
     i.name='PRINT_HELP';i.opcode=scmOpcode(i.name);i.parameters.length=1;
+   });
+   // Android +12798…+12868 keeps tracking the forks after Lift is released.
+   // The OR at +12813 accepts every finite height, including both end stops.
+   rules.set(12861,(t,i)=>{
+    if(i.name!=='GOTO_IF_FALSE'||t.condition)return;
+    const offset=world(t,i,'getCarMovingComponentOffset')(t.readInt({type:3,value:46}));
+    t.condition=offset>0||offset<1.5;
    });
    break;
   case 103: // MANSIO2 +9163 places the piloted Hydra three metres south on the carrier lift.
@@ -529,11 +658,67 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
    rules.set(52433,(_,i)=>{if(i.name==='SKIP_CUTSCENE_START_INTERNAL')i.opcode=0;});
    before(57523,'RETURN','SWITCH_ENTRY_EXIT',{type:9,value:'CARLS'},1);
    break;
+  case 118: // QUARRY
+   // Android +9364 uses the same 10 m blast as the earlier barrels.
+   // A 25 m aircraft blast can still hit CJ past the 20 m escape trigger.
+   literal('ADD_EXPLOSION',[9368],3,10);
+   // +22671 moves the fourth bomb in the second job.
+   rules.set(22675,(_,i)=>{
+    if(i.name!=='CREATE_OBJECT')return;
+    i.parameters[1].value=664;i.parameters[2].value=847;
+   });
+   break;
+  case 119: // BOAT +2954, +4537, +7353, +11715, +13698
+   literal('DO_FADE',[1441],0,1000);
+   literal('DO_FADE',[2136],0,150);
+   // +3091 gives reverse help as soon as the first clock starts.
+   // Do not bring the hint back 4.5 seconds later after a tap.
+   before(2964,'SET_LVAR_INT','PRINT_HELP',{type:9,value:'BOAT_A5'});
+   rules.set(3210,(_,i)=>{if(i.name==='PRINT_HELP')i.opcode=0;});
+   // Keep both pedal checks. Android also starts timing a moving boat.
+   for(const at of [2868,4388,7166,11501,13464])rules.set(at,(t,i)=>{
+    if(i.name!=='GOTO_IF_FALSE')return;
+    const speed=Math.fround(world(t,i,'vehicleSpeed')(t.locals.getInt32(37*4,true)));
+    t.locals.setFloat32(49*4,speed,true);
+    if(speed>1)t.condition=true;
+   });
+   break;
   case 120:{ // BSKOOL
+   literal('DO_FADE',[734],0,1000);
+   literal('DO_FADE',[1639],0,150);
+   // Android graduates after 360, 180, Wheelie and Jump & Stop.
+   // Keep the six-test path for saves that already unlocked the stoppies.
+   const fourTests=(t:ScmThread)=>t.readInt({type:2,value:8648})<=4;
+   // +1559 at the picker checks those four records, skipping the other two.
+   literal('IF',[1480],0,3,fourTests);
+   for(const at of [1491,1519])rules.set(at,(t,i)=>{
+    if(i.name==='IS_INT_VAR_GREATER_THAN_NUMBER'&&fourTests(t))i.opcode=0;
+   });
+   // +9945..10016 awards completion without selecting a fifth lesson.
+   rules.set(9739,(t,i)=>{
+    if(i.name==='IF'&&fourTests(t)&&t.readInt({type:2,value:8680})){i.opcode=0;i.end=t.base+9823;}
+   });
+   rules.set(9782,(t,i)=>{
+    if(i.name==='SET_VAR_INT'&&fourTests(t)){i.parameters[0].value=8680;i.parameters[1].value=1;}
+   });
+   rules.set(9816,(t,i)=>{if(i.name==='ADD_VAL_TO_INT_LVAR'&&fourTests(t))i.opcode=0;});
+   // +3477, +4881, +6706, +8487 and +10076 poll Back even after
+   // a new unlock. The retained sixth test still requires Continue.
+   for(const at of [3308,4733,6501,8277,9870])rules.set(at,(_,i)=>{
+    if(i.name==='GOTO_IF_FALSE')i.opcode=0;
+   });
+   // Display Continue and Exit instead of announcing a nonexistent test.
+   rules.set(20022,(t,i)=>{
+    if(i.name==='GOTO_IF_FALSE'&&fourTests(t)&&t.readInt({type:2,value:988})===4)i.opcode=0;
+   });
+   // Android +12157, +12268 and +12372 also count only four medals.
+   for(const at of [12117,12153,12300,12336,12458,12494])rules.set(at,(t,i)=>{
+    if(i.name==='GOTO_IF_FALSE'&&t.condition&&fourTests(t))i.end=t.base+at+25;
+   });
    literal('SET_VAR_INT',[3487],1,16000);
    // Android +2040 and +2168 split the burnout and steering instructions.
    // The second hint is a one-shot even if the player waits on the bike.
-   for(const at of [1970,2078,3722,3798])rules.set(at,(t,i)=>{
+   for(const at of [1970,2078,3722,3798,5147,5223,6915,6991])rules.set(at,(t,i)=>{
     if(i.name!=='PRINT_NOW')return;
     if(at===1970)t.locals.setInt32(82*4,0,true);
     if(at===2078){
@@ -549,14 +734,7 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
    // retaining the existing exit and timeout checks. The web block leaves
    // the mobile velocity slots 79..81 unused. Ignore resting solver jitter.
    rules.set(2725,(t,i)=>{
-    const v=world(t,i,'getCarSpeedVector')(t.locals.getInt32(38*4,true));
-    const stopped=Math.hypot(v.x,v.y,v.z)<.01;
-    let changed=false;
-    for(const [n,value] of [v.x,v.y,v.z].entries()){
-     const at=(79+n)*4,current=stopped?0:Math.fround(value);
-     if(t.locals.getFloat32(at,true)!==current)changed=true;
-     t.locals.setFloat32(at,current,true);
-    }
+    const changed=schoolVelocityChanged(t,i,t.locals.getInt32(38*4,true),79);
     if(changed){i.parameters[0].value=21;i.end=t.base+2741;}
     else{i.opcode=0;i.end=t.base+2763;}
    });
@@ -565,11 +743,23 @@ export function androidMissionOrders(id:number,block:Uint8Array,touch=false):Mis
    break;
   }
   case 122:cancelDelay(8311);cancelDelay(11157);break;
-  case 123:cancelDelay(6138);cancelDelay(8506);break;
+  case 123: // FIRETRU +3410, +3457 and +10192
+   // Put the level title and payout on their respective mobile HUD lines.
+   literal('PRINT_BIG',[3410],2,6);
+   literal('PRINT_WITH_NUMBER_BIG',[3457,10430],3,5);
+   cancelDelay(6138);cancelDelay(8506);break;
   case 124: // Vigilante, APK local 170
    literal('ADD_VAL_TO_INT_VAR',[5690],1,36000);
+   // Time bonus and level complete (Android +5643 and +14232).
+   literal('PRINT_WITH_NUMBER_BIG',[5633],3,1);
+   literal('PRINT_WITH_NUMBER_BIG',[14222],3,4);
    cancelDelay(19098);break;
-  case 126:cancelDelay(2145,'GOTO',2773);break; // After clearing the freight HUD
+  case 126:
+   cancelDelay(2145,'GOTO',2773); // After clearing the freight HUD
+   // FREIGHT +2558 on Android goes straight to resetting the timer.
+   // The next leg still gets the bonus, without the extra seconds banner.
+   rules.set(2564,(_,i)=>{if(i.name==='PRINT_WITH_NUMBER_BIG')i.opcode=0;});
+   break;
   case 127:cancelDelay(37316,'GET_CONTROLLER_MODE',37455);break; // Replaces the desktop release loop
   case 129:literal('SET_VAR_INT',[137],1,360000);break; // Kickstart
   case 133: // Stunt challenge, intro deadline, both start paths and checkpoint bonus

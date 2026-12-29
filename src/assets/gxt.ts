@@ -75,6 +75,8 @@ export class NativeText {
    if(naming.pad)return 'Use the RIGHT STICK to aim. Press ~k~~PED_FIREWEAPON~ to fire.';
   }
   if(touch&&this.mission?.name==='BS'){
+   if(key==='BS_C_1')return 'Build up speed, then double-tap and hold GAS to wheelie through the cones.';
+   if(key==='BS_D_1')return 'Build up speed, drag up on the left to lean forward, then hold BRAKE for a stoppie.';
    if(key==='BS_A_1')return 'Hold H-BRAKE while stopped to start a burnout.';
    if(key==='BS_A_2')return 'Keep holding H-BRAKE and steer left or right to spin the bike.';
    if(key==='BS_B_1')return 'Build up speed, then hold H-BRAKE to slide around the cone and ride back.';
@@ -98,6 +100,13 @@ export class NativeText {
   // The script font has no triangle glyphs for the touch menu's left and right arrows.
   if(touch&&this.mission){
    const table=this.mission.name;
+   if(table==='DS'&&key==='DS1_33'){
+    const control=naming.steering==='stick'?'Move the STICK up or down to adjust pitch.':
+     naming.steering==='arrows'?'Use the ARROWS to control the roll.':'Use TILT to control the roll.';
+    return 'Do a barrel roll and land upright. Release GAS in the air. '+control;
+   }
+   if(table==='DS'&&(key==='DS1_29'||key==='DS1_73'))
+    return (this.mission.table.get(hash)??'').replace(/\b5\b/,'3');
    if(table==='BURGLAR'&&key==='BURG23')return 'Move close to the item to pick it up.';
    if(table==='BURGLAR'&&key==='BURG24')return 'Tap LOAD at the back of the truck to stow the item.';
    if(table==='RYDER1'&&key==='RYD1_93')return 'Tap ~k~~PED_DUCK~ to sneak quietly through the house.';
@@ -162,6 +171,7 @@ export class NativeText {
   }
   // The browser forklift uses vertical travel on the Lift widget.
   // Its pad axis is positive down, which raises the forks.
+  if(touch&&this.mission?.name==='HEIST9'&&key==='HM9_24')return 'Double tap the center of the screen when falling to open the parachute.';
   if(this.mission?.name==='HEIST9'&&key==='HM9_53')return touch?'Drag LIFT down to lift the door.':'Hold ~k~~VEHICLE_TURRETUP~ to lift the door.';
   if(touch&&this.mission?.name==='RYDER2'&&key==='RY2_68')return 'Drag LIFT down to raise the forks or up to lower them.';
   return touch?.MAIN?.[hash]??this.gxt.main.get(hash)??(this.mission&&touch?.[this.mission.name]?.[hash])??this.mission?.table.get(hash)??'';

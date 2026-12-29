@@ -49,7 +49,7 @@ import {NativeParachuteTimer,WEAPON_PARACHUTE} from './simulation/nativeParachut
 import {sphereTouchingVehicle} from './vehicle/sphereTouchingVehicle';
 import {NativeStatReactions,readActionReactionStats,STAT_BIKE_SKILL,swimTrainingActive} from './simulation/nativeStatReactions';
 import {NativeBodyExercise,applyBodyExercise} from './simulation/nativeBodyExercise';
-import {NativeDrivingTraining} from './simulation/nativeDrivingTraining';
+import {NativeDrivingTraining,nativeCarAirControlModifier} from './simulation/nativeDrivingTraining';
 import {NativeCyclingTraining} from './simulation/nativeCyclingTraining';
 import {NativeMotorbikeTraining,motorbikeTrainingMoving} from './simulation/nativeMotorbikeTraining';
 import {bikeContactPointCount,touchBikeBurnout} from './simulation/nativeBikeControls';
@@ -540,6 +540,7 @@ import {instantHitIgnoredVehicle} from './ped/nativeVehicleTargeting';
 import {VehicleFrameMotion,stoppedByTravel} from './simulation/vehicleFrameMotion';
 import {ScriptVehicleAttachments,nativeRowsOf,rowsToPortQuaternion,inFrame} from './simulation/ScriptVehicleAttachments';
 import type {FleetVehicle} from './simulation/WorldFleet';
+import {releaseScriptVehicleLoad} from './simulation/vehicleAttachmentRelease';
 import {vehicleLinearVelocity,vehicleAngularVelocity,frozenVehicleLinearVelocity,setScriptVehicleAngularVelocity,setScriptVehicleLinearVelocity,syncFrozenVehicle} from './simulation/nativeFrozenVehicle';
 import {NativeRopes} from './render/NativeRopes';
 import {PedHarness} from './simulation/pedHarness';
@@ -579,7 +580,7 @@ import {firstPersonMode,scopeCanDuck,usesTargetingButton} from './weapons/native
 import {areaAimElevation} from './weapons/nativeAreaAim';
 import {loadHudSprites,spriteUrls} from './ui/nativeHudSprites';
 import {PLAYER_IDLE_CLIPS,PlayerIdles,loadPlayerIdles} from './assets/playerIdles';
-import {CLIMB_CLIPS,testForClimb} from './ped/nativeClimb';
+import {CLIMB_CLIPS} from './ped/nativeClimb';
 import {SpeechFaces} from './ped/speechFaces';
 import {worldZoneAt} from './assets/worldZones';
 import {zoneText} from './ui/nativeZoneText';
@@ -650,7 +651,7 @@ import { NativeCoronaReflections } from './render/NativeCoronaReflections';
 import { NativeCoronaFlaresMesh } from './render/NativeCoronaFlares';
 import { JETBALL_OFFSET, JETPACK_BONE, NativeJetPackView } from './render/NativeJetPackView';
 import { projectCorona } from './render/coronaProjection';
-import { GAME_CAMERA_FOV, windowedCameraProjection } from './render/cameraProjection';
+import { GAME_CAMERA_FOV, cameraGenerationMultiplier, windowedCameraProjection } from './render/cameraProjection';
 import { FLARE, coronaFlares, type FlareSprite } from './world/nativeCoronaFlares';
 import { NativeTagManager } from './world/nativeTagManager';
 import { NativeSetPieces, type SetPieceRequest } from './simulation/nativeSetPieces';
@@ -674,7 +675,6 @@ import {extraPlayerShadows,pedShadowPool} from './render/nativePedShadows';
 import {fxQuality,playerRealTimeShadow,setFxQuality,setRealTimeShadows} from './simulation/fx/fxQuality';
 import {DRAW_DISTANCE_DEFAULT,lodDistMultiplier,setDrawDistance,setViewDistance} from './render/lodDistance';
 import {CAR_REFLECTIONS} from './assets/nativeCarEnvMap';
-import {stickSteering} from './input/stickSteering';
 import {touchHaptic} from './input/haptics';
 import {roadShake,thunderShake} from './engine/nativePadShakes';
 import {TouchQuality,QUALITY_PRESETS,devicePreset,type QualityContext} from './core/autoQuality';
@@ -2269,6 +2269,7 @@ async function boot() {
    const stats=mission?.runtime.game.stats;
    return stats?{fat:stats.get(21),muscle:stats.get(23)}:undefined;
   };
+  sim.playerBuild=playerBuild;
   const rebuildPlayerIfNeeded=()=>{
    const game=mission?.runtime.game;if(!game)return;
    const fat=game.stats.get(21),muscle=game.stats.get(23);
@@ -5130,6 +5131,11 @@ async function boot() {
   // CTaskSimpleClimb::ScanToGrabSectorList's entities: buildings, static objects without infinite mass (object.dat's
   // hanging response, CObjectData::SetObjectData) and vehicles. Peds and loose objects are never scanned.
   sim.climbWorld=rapierClimbWorld(sim.world,{
+   scriptObject:collider=>{
+    const h=scriptObjectViews?.objectForCollider(collider.handle),objects=mission?.runtime.game.objects;
+    return h!==undefined&&objects?.exists(h)?objects.at(h):undefined;
+   },
+   train:body=>{for(const train of fleet?.trains??[])if(!train.disposed&&train.body.handle===body.handle)return train.carriage;},
    kind:collider=>{
     const body=collider.parent();if(!body||collider.handle===sim.playerCollider.handle)return undefined;
     if(!body.isFixed()){
@@ -5142,7 +5148,7 @@ async function boot() {
     if(source?.entityKind!=='dummy'&&source?.entityKind!=='object')return 'building';
     return (localObjectDefs??resolvedObjectDefs)?.get(source.modelName.toLowerCase())?.values.specialCollisionResponse===8?undefined:'object';
    },
-   source:collider=>importedScene?.sources.get(collider.handle)?.source,
+   source:collider=>collisionSourceAt(collider.handle),
    climbable:()=>surfaceClimbable,
   });
   const disposeObjectData=import.meta.env.DEV?bindLocalObjectData(hud.element,sim.imported,definitions=>{
@@ -7202,7 +7208,7 @@ async function boot() {
     /** Turn CJ to a renderer-frame heading (0 faces +z), with the camera behind him. */
     turnPlayer:(heading:number)=>{sim.player.heading=heading;render.yaw=heading+Math.PI;return true;},
     /** CTaskSimpleClimb::TestForClimb from where CJ stands: the native-frame hold, 'invalid', or null. */
-    testClimb:(launch=true)=>{const p=sim.player.position;if(!sim.climbWorld)return null;const found=testForClimb(sim.climbWorld,{position:{x:p.x,y:-p.z,z:p.y+1},heading:sim.player.heading-Math.PI,swimming:sim.player.swimming},launch);return found===undefined?null:found==='invalid'?'invalid':{kind:found.entity.kind,...found.hold};},
+    testClimb:(launch=true)=>{const found=sim.testClimb(launch);return found===undefined?null:found==='invalid'?'invalid':{kind:found.entity.kind,...found.hold};},
     /** Height of the fixed collision under a renderer-frame point, searching down from `top`. */
     /** Dev probe: renderer-frame centroids of the loaded collision faces carrying a material id (first `limit`). */
     collisionFacesOf:(material:number,limit=20)=>{const out:{x:number;y:number;z:number;model:string}[]=[];for(const [handle,record] of importedScene?.sources??[]){const s=record.source;if(s.kind!=='mesh')continue;const c=sim.world.getCollider(handle);if(!c)continue;const v=c.vertices(),t=c.translation(),q=c.rotation(),rot=new Quaternion(q.x,q.y,q.z,q.w);for(let i=0;i<s.mesh.materials.length&&out.length<limit;i++){if(s.mesh.materials[i]!==material)continue;const a=s.mesh.indices[i*3],b=s.mesh.indices[i*3+1],d=s.mesh.indices[i*3+2];const p=new Vector3((v[a*3]+v[b*3]+v[d*3])/3,(v[a*3+1]+v[b*3+1]+v[d*3+1])/3,(v[a*3+2]+v[b*3+2]+v[d*3+2])/3).applyQuaternion(rot);out.push({x:+(p.x+t.x).toFixed(1),y:+(p.y+t.y).toFixed(1),z:+(p.z+t.z).toFixed(1),model:record.modelName});}}return out;},
@@ -7597,7 +7603,8 @@ async function boot() {
     if(fleet)fleet.trafficScale=touchPopulation();
     const skippable=!!game&&(game.cutscene.running||game.widescreenOn&&mission!.runtime.offersSceneSkip)
      &&!iosCutsceneSkipBlocked(mission!.runtime.headName);
-    touch.setMode(scene||out?'cutscene':fleet?.controlledPlane?'aircraft':inVehicle?'vehicle':scopeControls()?'scope':sim.player.swimming?'swim':'foot');
+    touch.setSkydiving(weapons.inventory.selected===WEAPON_PARACHUTE&&render.nativeCharacter?.reactionName==='fall_skydive');
+    touch.setMode(scene||out?'cutscene':fleet?.controlledPlane?'aircraft':inVehicle?'vehicle':scopeControls()?'scope':sim.player.swimming?'swim':'foot',fleet?.occupied?.modelId===539,ride instanceof WorldTrain);
     // Keep the selected vehicle's art through the approach. Resume the
     // on-foot search immediately on cancellation or dismount. A scripted
     // Enter prompt can force the button on but must not freeze its icon.
@@ -7618,6 +7625,8 @@ async function boot() {
     const exitBlocked=inVehicle&&(remoteMode()||padSwitchedOff('enterCar'));
     const touchEnterNear=asked.includes('VEHICLE_ENTER_EXIT')||!onCall&&!exitBlocked&&(!!touchCarry||inVehicle||!!sim.jetPack||!!target);
     if(onCall)touch.setEnterArt('hud_Cellphone','End call');
+    // CRANE1, CRANE2 and CRANE3 switch from widget 69 to 71 in the cab.
+    else if(touchEnterNear&&game?.playerInfo.controlsCrane)touch.setEnterArt('hud_x',undefined,'Exit crane');
     else if(touchEnterNear){
      touch.setEnterArt(enterWidgetArt(target&&{type:fleet?.vehicleIdeType(target.modelId),modelId:target.modelId,
       hydraulics:'hydraulics' in target&&!!target.hydraulics},!inVehicle&&!sim.jetPack,!!sim.jetPack),
@@ -7630,7 +7639,7 @@ async function boot() {
     const loader=loaderControl();touch.setCarGunLabel(loader??'Hydraulics');
     // Only Hunter and Hydra request the Rocket widget (0x6e6b84–98, 0x6e6c64).
     const aircraft=aircraftWeapons(playerControlsDisabled());
-    touch.setOffered([...offersWinch()?['winch']:[],...aircraft?.rocketsArmed&&aircraft.health>0?['rocket']:[],...touchEnterNear?['enter']:[],...worldCar?.occupied&&worldCar.car.nitro.installed?['nitro']:[],...worldCar?.occupied&&(worldCar.hydraulics||loader)?['hydraulics']:[],...offersBunnyHop()?['hop']:[],...radioModel!==undefined?['radio']:[],...skippable?['skip']:[]]);
+    touch.setOffered([...offersWinch()?['winch']:[],...aircraft?.rocketsArmed&&aircraft.health>0?['rocket']:[],...touchEnterNear?['enter']:[],...worldCar?.occupied&&worldCar.car.nitro.installed?['nitro']:[],...worldCar?.occupied&&(worldCar.hydraulics||loader)?['hydraulics']:[],...offersBunnyHop()?['hop']:fleet?.occupiedBike?.motorbike&&!fleet.occupiedBike.quad?['lean']:[],...radioModel!==undefined?['radio']:[],...skippable?['skip']:[]]);
   }
   function missionCanStep(){
     // The model can settle between frames. MAIN must see the driver in
@@ -8648,7 +8657,11 @@ async function boot() {
         const steerX=steeringPad&&'forward' in axes&&(worldCar?.occupied||fleet?.occupied||fleet?.occupiedBoat||fleet?.occupiedBike||isScriptCar(fleet?.remoteVehicle))
          ?steeringPad.steeringLeftRight(0,steerNow,!gameFrameDue):steerNow;
         const steerAxes=axes.x===steerX?axes:{...axes,x:steerX};
-        let jumpPressed=input.consume('Space')&&!law.arrested&&!weapons.stealth&&!entryBusy&&!controlsOff&&!padSwitchedOff('jump')&&!playerDown&&!gettingHit&&sim.knockdown===0;
+        // JumpJustDown and SwimJumpJustDown read their own touch widgets (0x49f318, 0x49f418).
+        // Keep them separate from Space: the same key can thrust a jetpack or brake a vehicle.
+        if(touch&&(!onFoot||controlsOff||law.arrested||sim.jetPack||craneOwnsEnter()||weapons.aiming||padSwitchedOff('jump')))touch.sprintJump.reset();
+        const sprintJump=touch?.sprintJump.read(performance.now());
+        let jumpPressed=(input.consume('Space')||sprintJump==='press')&&!law.arrested&&!weapons.stealth&&!entryBusy&&!controlsOff&&!padSwitchedOff('jump')&&!playerDown&&!gettingHit&&sim.knockdown===0;
         // CTaskSimplePlayerOnFoot::PlayerControlDucked (reversed): sprint, a jump press or an exit-vehicle press stands a
         // crouched CJ up (ClearTaskDuckSecondary). Only the ducked control runs that frame, so the press does not also jump.
         if(sim.player.crouched&&sim.player.grounded&&!law.arrested&&!controlsOff&&
@@ -8674,10 +8687,11 @@ async function boot() {
         // PlayerControlZelda jumps only while the target button is up; PlayerControlZeldaWeapon, which moves CJ while a
         // hip-fired rifle's use-gun task runs, never does.
         const sprintPressedLeft=input.consume('ShiftLeft'),sprintPressedRight=input.consume('ShiftRight');
-        let controls:import('./simulation/Simulation').Controls = { ...axes, jetPack:!!sim.jetPack, jetPackInput:sim.jetPack?{accelerate:input.down('Space')&&!controlsOff&&!law.arrested,brake:(input.down('ShiftLeft')||input.down('ShiftRight'))&&!controlsOff&&!law.arrested}:undefined, cameraYaw: render.yaw, cameraPitch: Math.asin(Math.max(-1,Math.min(1,render.camera.getWorldDirection(fogReductionForward).y))), walk:walkHeld(), sprint: !controlsOff&&(input.down('ShiftLeft') || input.down('ShiftRight')),sprintJustPressed:!controlsOff&&(sprintPressedLeft||sprintPressedRight),playerSprintDisabled:playerSprintDisabled(),sprintDisabled:playerSprintDisabled()||!!((weapons.inventory.info()?.flags??0)&WEAPON_FLAG.heavy)||aimOverridesSprint&&weapons.aiming, jump: jumpPressed&&!input.down('MouseAim')&&hipGun===undefined&&!((weapons.inventory.info()?.flags??0)&WEAPON_FLAG.heavy),jumpHeld:input.down('Space')&&!controlsOff&&!law.arrested&&!padSwitchedOff('jump'),
-          // The touch settings' Auto climb (the port's MOB_ATC, on by default): its check is the pad's left stick pushed
-          // forward past half (LeftStickY under -64), the touch stick or a played pad's.
-          autoClimb:touchScreen&&touchSettings.autoClimb&&!controlsOff&&!law.arrested&&(input.stick?.y??0)>64/128,exitVehicle:input.vehicleButtonHeld&&!controlsOff&&!law.arrested&&!padSwitchedOff('enterCar'),parachute:weapons.parachute,facing:weapons.stealth?sim.player.heading:targetFacing??(hipGun!==undefined?turnToward(sim.player.heading,render.yaw+Math.PI,step):undefined),
+        // A hardware stick remains active when the touch HUD is hidden.
+        const climbStick=input.climbStick(touchSettings.autoClimb,controlsOff||law.arrested);
+        let controls:import('./simulation/Simulation').Controls = { ...axes, jetPack:!!sim.jetPack, jetPackInput:sim.jetPack?input.jetPackInput(controlsOff||law.arrested):undefined, cameraYaw: render.yaw, cameraPitch: Math.asin(Math.max(-1,Math.min(1,render.camera.getWorldDirection(fogReductionForward).y))), walk:walkHeld(), sprint: !controlsOff&&(input.down('ShiftLeft') || input.down('ShiftRight')),sprintJustPressed:!controlsOff&&(sprintPressedLeft||sprintPressedRight),playerSprintDisabled:playerSprintDisabled(),sprintDisabled:playerSprintDisabled()||!!((weapons.inventory.info()?.flags??0)&WEAPON_FLAG.heavy)||aimOverridesSprint&&weapons.aiming, jump: jumpPressed&&!input.down('MouseAim')&&hipGun===undefined&&!((weapons.inventory.info()?.flags??0)&WEAPON_FLAG.heavy),jumpHeld:(input.down('Space')||!!sprintJump)&&!controlsOff&&!law.arrested&&!padSwitchedOff('jump'),
+          autoClimb:climbStick==='pull',abortClimb:climbStick==='drop',
+          exitVehicle:input.vehicleButtonHeld&&!controlsOff&&!law.arrested&&!padSwitchedOff('enterCar'),parachute:weapons.parachute,facing:weapons.stealth?sim.player.heading:targetFacing??(hipGun!==undefined?turnToward(sim.player.heading,render.yaw+Math.PI,step):undefined),
           pedBodies:pedestrians?.bodyHandles,
           meleeFacing:canFireOnFoot&&!controlsOff&&!gettingHit?weapons.meleeFacing(aimAssistHandle):undefined };
         // The renderer also uses fixed transforms for attached and fly-by cameras. SetRealMoveAnim's
@@ -8795,12 +8809,13 @@ async function boot() {
           upDown:(Number(input.down('Numpad2'))-Number(input.down('Numpad8')))*128||input.loaderAxis||0,
          };
          // GetHydraulicJump reads ShockButtonR, TOGGLE_SUBMISSIONS in a car: the '2' key and numpad plus.
-         const hovercraftStick=fleet?.occupied?.modelId===539?input.activeStick:undefined;
-         const steerUpDown=Number(input.down('ArrowDown'))-Number(input.down('ArrowUp'));
+         // CAutomobile::ProcessAI reads both axes in the air and tests
+         // the accelerator separately for pitch (Android 0x6ac2f4, 0x6ac450).
+         const steerUpDown=input.vehiclePitch();
          carPad={carGun:input.down('ControlLeft')||input.down('ControlRight')||input.down('MouseFire'),carGunPressed:mouse||key,looking,hornJustDown:horn&&!hornHeldLast,stick,hydraulicJump:input.down('Digit2')||input.down('NumpadAdd'),
           // VEHICLE_STEERUP / STEERDOWN are the arrow keys on the PC; GetAccelerate is W (the port's arrows also drive).
           steerUpDown,accelerate:input.down('KeyW'),hovercraft:fleet?.occupied?.modelId===539?{
-           pitch:hovercraftStick?-(input.stickFromPad?hovercraftStick.y:stickSteering(hovercraftStick.y)):steerUpDown,
+           pitch:steerUpDown,
            gas:input.down('KeyW')?255:0,brake:input.down('KeyS')?255:0}:undefined};hornHeldLast=horn;}
         {const pressed=carPad.carGun&&!playerControlsDisabled(),fresh=pressed&&!remoteGunWasDown;remoteGunWasDown=pressed;
          // The remote detonation check runs before TankControl. Android's car
@@ -8881,7 +8896,8 @@ async function boot() {
         }
         for(const plane of fleet?.planes??[])if(plane.entry&&advancePlaneEntry(plane.entry,step)){const {phase,foot}=plane.entry;plane.entry=undefined;if(phase==='getin')plane.finishEnter();else plane.finishExit(foot);}
         const canDriveBoatOrBike=!vehicleControlsOff&&!remoteMode();
-        const cycling=fleet?.occupiedBike&&!fleet.occupiedBike.motorbike?input.bicycleControls():undefined;
+        const balanceBike=fleet?.occupiedBike;
+        const cycling=balanceBike&&!balanceBike.quad?(balanceBike.motorbike?input.motorcycleControls():input.bicycleControls()):undefined;
         const pedals=canDriveBoatOrBike&&(fleet?.occupiedBoat||fleet?.occupiedBike)?cycling?.pedals??input.vehiclePedals():undefined;
         const boatOrBikeInput=pedals?{throttle:pedals.accelerate-pedals.reverse,steer:steerAxes.x,brake:brakeHeld,pedals}:undefined;
         const acceleratePressed=input.consume('KeyW');
@@ -8914,6 +8930,11 @@ async function boot() {
          bike.aircraftImpacts=aircraftImpacts;
          bike.wetRoads=weatherStarted?weather.wetRoads:0;
          if(!bike.occupied||bike.scriptDriven){bike.beforeStep(step,bike.autopilotInput(),importedScene?.sources,gameFrameDue);continue;}
+         let leanForward=cycling?.lean;
+         if(touch?.bikeBalance.held&&bike.motorbike&&!bike.quad&&boatOrBikeInput){
+          const q=bike.body.rotation(),tilt=2*(q.w*q.x-q.y*q.z);
+          leanForward=touch.bikeBalance.step(bike.speed(),tilt,step)||leanForward;
+         }
          const burnout=boatOrBikeInput&&input.touchHandbrake&&touchBikeBurnout(bike.motorbike,bike.quad,bike.speed());
          const bikeInput=burnout?{throttle:0,steer:steerAxes.x,brake:false,pedals:{accelerate:1,reverse:1}}:boatOrBikeInput;
          const held=!bikeInput||bikeMount.active&&bikeMount.bike===bike;
@@ -8923,7 +8944,7 @@ async function boot() {
          const pedalPressed=!bike.motorbike&&acceleratePressed;
          // The hop is VEHICLE_FIREWEAPON_ALT, Left Ctrl (CBmx::ProcessBunnyHop reads LeftShoulder1): the mouse and Right Ctrl only fire.
          bike.beforeStep(step,held?{throttle:0,steer:0,brake:true,disabled:!canDriveBoatOrBike,driveBy:bikeDriveBy}
-          :{...bikeInput,leanForward:cycling?.lean,hop:input.down('ControlLeft'),sprint:controls.sprint||pedalHeld,sprintJustPressed:controls.sprintJustPressed||pedalPressed,sprintDisabled:controls.playerSprintDisabled,driveBy:bikeDriveBy},importedScene?.sources,gameFrameDue);
+          :{...bikeInput,leanForward,hop:input.down('ControlLeft'),sprint:controls.sprint||pedalHeld,sprintJustPressed:controls.sprintJustPressed||pedalPressed,sprintDisabled:controls.playerSprintDisabled,driveBy:bikeDriveBy},importedScene?.sources,gameFrameDue);
         }
         // CBmx::ProcessAI calls cycling immediately after its player pedal/boost decision. Preserve that frame's
         // gas and pre-integration velocity, and native 30-Hz counter scheduling shared by other training tasks.
@@ -9837,7 +9858,7 @@ async function boot() {
        if(!game.help.statId){
         const [key,number]=(blackjackResult?'BJ_H4':help).split('#');
         // CWidgetHelpText::AddMessageToQueue gives Android's 0A6D help nine seconds.
-        const duration=game.help.permanent?Infinity:game.help.quick?3000:touch&&(key==='HM9_49'||key==='BS_A_1'||key==='BS_A_2'||key==='BS_B_1')?9000:5000;
+        const duration=game.help.permanent?Infinity:game.help.quick?3000:touch&&(key==='HM9_49'||key==='HM9_24'||key==='BOAT_A5'||key==='BS_A_1'||key==='BS_A_2'||key==='BS_B_1'||key==='BS_C_1'||key==='BS_D_1')?9000:5000;
         hud.help(key?()=>{
          if(controlNaming()==='touch'&&game.miniGameInProgress){
           const table=touchCasinoActions(game.miniGameOwner as ScmThread|undefined);
@@ -10679,7 +10700,9 @@ async function boot() {
           // A jump can outlast all four terrain retries (the CAT2 bridge).
           // Check hull clearance in flight, then resume wheel checks on contact.
           const jumping=exteriorFollow&&bike.isBike&&bike.body.isDynamic()&&bike.airborne;
-          if(!scriptArrival&&!jumping)return bike.assertTerrainSupport(handles);
+          // HEIST4 rides the truck ramp before the script clamps the bike to its deck.
+          const carried=exteriorFollow&&(attachedVehicles.has(bike)||bike.onVehicleDeck);
+          if(!scriptArrival&&!jumping&&!carried)return bike.assertTerrainSupport(handles);
           assertInstalledVehicleClearance(sim.world,handles,bike.body,bike.assets.collision.bounds);
           return {...p};
         }
@@ -10688,7 +10711,9 @@ async function boot() {
           assertInstalledBoatClearance(sim.world,handles,boat.body,boat.assets.collision!.bounds);
           return {...p};
         }
-        if(checkPedClearance)return assertInstalledPedClearance(sim.world,handles,sim.playerBody.translation(),sim.player.crouched,sim.pendingPedPlacement);
+        // The deck of a moving vehicle can support the player during a dismount.
+        const support=exteriorFollow&&!checkPedClearance?sim.standingOnBody():undefined;
+        if(checkPedClearance||support&&isVehicleCollisionPart(support.hit.collider))return assertInstalledPedClearance(sim.world,handles,sim.playerBody.translation(),sim.player.crouched,sim.pendingPedPlacement);
         const center=sim.playerBody.translation();
         const foot=assertInstalledSceneSupport(sim.world,handles,center,sim.player.crouched,retainedSupport);
         if(committing&&retainedSupport?.allowRaisedFloor&&foot.y+sim.playerCenterHeight>center.y+.001)raisedFloor=foot.y;
@@ -11801,7 +11826,9 @@ async function boot() {
             worldCar.waterLevel=(x,y,z,touching,normal)=>render.lighting.water.levels?.level(x,y,z,touching,normal);
             fleet=new WorldFleet(sim,render.scene,road,worldCar,new URL(`${import.meta.env.BASE_URL}play/world/`,location.href).href,
              checkpointVehicleSlots(checkpoint?.location.campaign?.vehicles));
-            fleet.waterLevel=(x,y,z,touching,normal)=>render.lighting.water.levels?.level(x,y,z,touching,normal);fleet.outside=()=>render.lighting.area===0;fleet.sphereVisible=(x,y,z)=>new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(render.camera.projectionMatrix,render.camera.matrixWorldInverse)).containsPoint(new Vector3(x,y,z));fleet.setGenerators(worldGenerators);if(worldZones)fleet.setZones(worldZones);fleet.onImpound=car=>impoundCar?.(car);
+            fleet.waterLevel=(x,y,z,touching,normal)=>render.lighting.water.levels?.level(x,y,z,touching,normal);fleet.outside=()=>render.lighting.area===0;fleet.occlusion=occlusion;fleet.sphereVisible=(x,y,z)=>new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(render.camera.projectionMatrix,render.camera.matrixWorldInverse)).containsPoint(new Vector3(x,y,z));fleet.setGenerators(worldGenerators);if(worldZones)fleet.setZones(worldZones);fleet.onImpound=car=>impoundCar?.(car);
+            fleet.generationMultiplier=()=>cameraGenerationMultiplier(render.drawFov);
+            fleet.cameraFrontZ=()=>render.camera.getWorldDirection(scratchCameraFront).y;
             fleet.trainPassengerHost=trainPassengers;
             fleet.createTrainDriver=createTrainDriver;
             fleet.trainClips=carEntry.clips;
@@ -12703,10 +12730,11 @@ async function boot() {
                scriptObjectViews.poolTable=()=>mission?.runtime.game.objects.poolTable;
                scriptObjectViews.onPoolCushion=position=>sound.missionAudioEvent(1016,{position});
                scriptObjectViews.visibleArea=()=>render.lighting.area;
+               scriptObjectViews.waterLevel=(x,y,z)=>render.lighting.water.levels?.level(x,y,z);
                scriptObjectViews.cameraPosition=()=>render.camera.position;
                scriptObjectViews.collisionLoaded=(x,z)=>sim.collisionLoaded?.(x,z)??true;
                // CObjectData's physics for a script object CPhysical moves, as an uprooted prop takes them.
-               scriptObjectViews.physicsOf=model=>{const values=objectDefValues(model);if(!values)return undefined;const air=values.airResistance??.99;return {airResistance:air,turnMass:values.turnMass,elasticity:values.elasticity??0,damping:air>.1&&air<1?-50*Math.log(air):0};};
+               scriptObjectViews.physicsOf=model=>{const values=objectDefValues(model);if(!values)return undefined;const air=values.airResistance??.99;return {airResistance:air,percentSubmerged:values.percentSubmerged,turnMass:values.turnMass,elasticity:values.elasticity??0,damping:air>.1&&air<1?-50*Math.log(air):0};};
                scriptObjectViews.animation=(block,name)=>pedestrians?.scriptAnimation(block,name)??Promise.resolve(undefined);
                // The cutscenes' player. csplay is CJ in the clothes the browser dresses him in, blended by his fat and muscle,
                // on csplay's 61-bone skeleton with his cs_head and cs_hands (CClothes::RebuildCutscenePlayer), so the clips'
@@ -13973,6 +14001,7 @@ async function boot() {
                   (scriptQuaternionMatrices??=new WeakMap()).set(car as object,{basis,rotation:{...body.rotation()}});
                  },
                  scriptVehicleObjectMotion:(car,object)=>{
+                  if(isScriptCar(car)&&releaseScriptVehicleLoad(car,object))return;
                   // PositionAttachedEntity 4ab05c–78 samples the parent's
                   // velocity at the child about the physical centre of mass.
                   const body=attachedBody(car)!,c=toNative(body.worldCom()),p=object.position;
@@ -14965,6 +14994,7 @@ async function boot() {
                  sim.playerLungCapacity=()=>nativeLungCapacity(game.stats.get(225),game.stats.get(22));
                  sim.playerSprintCapacity=()=>nativeSprintCapacity(game.stats.get(22));
                  sim.playerBodyMovementModifier=()=>nativeBodyMovementModifier(game.stats.get(21),game.stats.get(23));
+                 sim.playerCarAirControlModifier=()=>nativeCarAirControlModifier(game.stats.get(160),game.stats.get(21));
                  sim.resetSprintEnergy();
                  // MAIN initializes once: restore its saved stat capacity before initializing player breath.
                  sim.resetPlayerBreath();

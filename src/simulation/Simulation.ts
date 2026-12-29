@@ -13,6 +13,7 @@ import { MIN_SWIM_ORIGIN_Z, PED_ORIGIN_HEIGHT, pedFloatDepth, swimResistance, sw
 import { NativeJetPack } from './nativeJetPack';
 import {beginPlayerBreathFrame,handlePlayerBreath} from './playerBreath';
 import {DEFAULT_LUNG_CAPACITY} from './nativeLungCapacity';
+import {nativeCarAirControlModifier} from './nativeDrivingTraining';
 import {DEFAULT_BODY_MOVEMENT_MODIFIER} from './nativeBodyMovement';
 import {nativeJumpStatLaunch} from './nativePlayerJump';
 import {controlNativeSprint,handleNativeSprintEnergy,nativeButtonSprintResult,DEFAULT_SPRINT_CAPACITY,SPRINT_MODE,type SprintMode} from './nativePlayerSprint';
@@ -26,7 +27,7 @@ import {pedWithinVehicleBounds} from './getUpVehicles';
 import type {FleetVehicle} from './WorldFleet';
 import { physicalCanBeDamaged, type PhysicalProofs } from '../combat/nativePhysicalProofs';
 import { angleDelta, clamp, type Vec3 } from '../core/math';
-import { CLIMB, NativeClimbTask, initialClimbHeight, testForClimb, type ClimbClip, type ClimbEntity, type ClimbWorld, type ClimbPedState } from '../ped/nativeClimb';
+import { CLIMB, NativeClimbTask, climbReachTier, initialClimbHeight, testForClimb, type ClimbClip, type ClimbEntity, type ClimbWorld, type ClimbPedState } from '../ped/nativeClimb';
 
 const SPAWN = {x:0,y:0,z:0};
 const CAMERA_SHAPE_ROTATION = { x: 0, y: 0, z: 0, w: 1 };
@@ -63,8 +64,8 @@ export interface Controls { x: number; y: number; sprint: boolean; walk?: boolea
   cameraMode?:number;
   /** CPad::GetJump (held) and CPad::GetExitVehicle (held), read by CTaskSimpleClimb. `jump` is the press. */
   jumpHeld?: boolean; exitVehicle?: boolean;
-  /** The mobile ports' Auto Climb: the stick pushed forward past half climbs on as jumpHeld does (ClimbPad). */
-  autoClimb?: boolean;
+  /** Android stick controls for climbing. Dropping is independent of Auto Climb and vehicle entry. */
+  autoClimb?: boolean; abortClimb?: boolean;
   /** A jump or land task owns the ped: PlayerControlZelda does not run, so the move blend and heading hold. */
   holdMove?: boolean;
   /** The RUN and SPRINT associations' blends at the jump (CTaskSimpleJump::Launch), from the character's move anims. */
@@ -80,7 +81,7 @@ export interface Controls { x: number; y: number; sprint: boolean; walk?: boolea
   /** CTaskSimpleJetPack owns the ped: it flies on the pack's thrust and hangs in the idle pose. */
   jetPack?: boolean;
   /** CPad::GetAccelerate / GetBrake are separate buttons from the jetpack's walk/tilt axes. */
-  jetPackInput?: {accelerate:boolean;brake:boolean};
+  jetPackInput?: {accelerate:boolean;brake:boolean;hover?:boolean};
   /** A reaction clip's extracted world-space shift, independent of the pad while knocked down. */
   reactionMotion?: {x:number;z:number};
   vehicleFall?: boolean|'train';
@@ -140,6 +141,7 @@ export class Simulation {
   deathRemaining = 0;
   /** ScanToGrab's view of the world and the CLIMB_* clip lengths; climbing needs both. */
   climbWorld?: ClimbWorld<ClimbEntity & { body?: RAPIER.RigidBody }>;
+  playerBuild?:NativeClimbTask['playerBuild'];
   climbDurations?: Readonly<Record<ClimbClip, number>>;
   /** The player's CTaskSimpleClimb. */
   climb?: NativeClimbTask<ClimbEntity>;
@@ -223,6 +225,7 @@ export class Simulation {
   playerLungCapacity=()=>DEFAULT_LUNG_CAPACITY;
   /** CStats mode 2. Jump animation start, physical launch and landing each read current body stats. */
   playerBodyMovementModifier=()=>DEFAULT_BODY_MOVEMENT_MODIFIER;
+  playerCarAirControlModifier=()=>nativeCarAirControlModifier(0,0);
   /** CPlayerPed::ResetPlayerBreath (PC 0x60A8A0, selected iOS 0x100366508). */
   resetPlayerBreath(){this.player.breath=this.playerLungCapacity();this.player.requireHandleBreath=false;this.player.drownClock=0;}
   /** CStats mode 7, supplied from current stamina stat 22 by the live host. */
@@ -859,6 +862,7 @@ export class Simulation {
   setPlayerUsesCollision(uses:boolean){
     if(this.playerUsesCollision===uses)return;
     this.playerUsesCollision=uses;
+    if(!uses)this.clearPlayerSweep();
     this.playerCollider.setCollisionGroups(uses?0xffffffff:0);this.playerCollider.setSolverGroups(uses?PED_SOLVER_GROUPS:0);
   }
   vehicleOccupantDied(){
@@ -1063,7 +1067,7 @@ export class Simulation {
       const parent = collider.parent();
       if (!parent) return true;
       if (pushing.has(parent.handle) || this.playerPairs.has(parent)) return false;
-      return !pedestrians?.has(parent.handle) || (!stationary && collider.shape.type !== RAPIER.ShapeType.Ball);
+      return !pedestrians?.has(parent.handle) || (this.playerUsesCollision && !stationary && collider.shape.type !== RAPIER.ShapeType.Ball);
     } : undefined;
     const resolved = characterMovement(this.character, this.playerCollider,
       { x: requested.x, y: this.player.verticalSpeed * dt + carryY, z: requested.z }, filter, true,
@@ -1193,18 +1197,25 @@ export class Simulation {
     this.jumpGlide = undefined;
     this.playerInAir = true;
   }
+  testClimb(launch:boolean,ped=this.nativePed()){
+    if(!this.climbWorld)return;
+    // ScanToGrabSectorList skips mode 0 for a swimmer (Android 0x67ffc0).
+    const tier=ped.swimming?0:climbReachTier(this.playerBuild?.()?.fat??0);
+    return testForClimb(this.climbWorld,ped,launch,tier);
+  }
   private startClimb(launch: boolean, dt: number, controls: Controls) {
     const world = this.climbWorld, durations = this.climbDurations;
     // Both the launch and the in-air test need CGame::CanSeeOutSideFromCurrArea: no climbing inside interiors.
     if (!world || !durations || this.indoors?.()) return false;
-    const ped = this.nativePed(), found = testForClimb(world, ped, launch);
+    const ped = this.nativePed(), found = this.testClimb(launch,ped);
     // Only the in-air test records an edge without room to stand (heading −9999.9) against later tests.
     if (found === 'invalid') { if (!launch && this.jumpGlide) this.jumpGlide.invalidClimb = true; return false; }
     if (!found) return false;
     // CTaskSimpleClimb::ProcessPed sets m_pNOCollisionVehicle until the climb finishes.
     // Without the contact filter the kinematic pull-up can capsize a lightweight hull.
-    if (found.entity.kind === 'boat' && found.entity.body) this.ignorePlayerVehicleContact(found.entity.body,true);
+    if ((found.entity.kind === 'boat' || found.entity.kind === 'train') && found.entity.body) this.ignorePlayerVehicleContact(found.entity.body,true);
     this.climb = new NativeClimbTask(found.entity, found.hold, initialClimbHeight(found.hold.position, ped.position, !launch), !!controls.forceClimb, durations);
+    this.climb.playerBuild = this.playerBuild;
     // The climb replaces the in-air task, and a new one starts its fall afresh (TaskSimpleInAir's m_fMinZSpeed = 0).
     this.fall = { minVz: 0, falling: false };
     this.player.jumpMomentum = { x: 0, z: 0 }; this.player.verticalSpeed = 0; this.player.grounded = false;
@@ -1217,7 +1228,7 @@ export class Simulation {
     const previousPosition = ped.position;
     task.updateAnim(dt);
     if (this.player.health <= 0) task.abort(ped);
-    const done = task.process(ped, { jump: !!controls.jumpHeld, jumpJustDown: controls.jump, exitVehicle: !!controls.exitVehicle, autoClimb: !!controls.autoClimb }, this.climbWorld!, timeStep, this.onPlayerPain) || task.finished;
+    const done = task.process(ped, { jump: !!controls.jumpHeld, jumpJustDown: controls.jump, exitVehicle: !!controls.exitVehicle, abortClimb: controls.abortClimb, autoClimb: !!controls.autoClimb }, this.climbWorld!, timeStep, this.onPlayerPain) || task.finished;
     // ProcessPed uses SetPosn on a new climb height. Only the separate move speed belongs in the kinematic step.
     if (ped.position !== previousPosition) {
       const { x, y, z } = ped.position;
@@ -1233,10 +1244,12 @@ export class Simulation {
     this.clearPlayerSweep();
     if (!done) return;
     this.climb = undefined;
-    if (task.heightForPos === CLIMB.FINISHED || task.heightForPos === CLIMB.FINISHED_V) this.onPlayerMovementSound?.(50, ped.position);
-    // CTaskSimpleClimb::StartAnim's CLIMB_FINISHED / FINISHED_V: IDLE at 1000 wipes the move anims (the renderer resets
-    // its own on this count), not an abort that drops back to the in-air task.
-    if (task.heightForAnim === CLIMB.FINISHED || task.heightForAnim === CLIMB.FINISHED_V) this.climbsFinished++;
+    // ProcessPed can still abort after queuing the finish clip (Android 0x67e270).
+    // Only a completed stand or vault resets locomotion and emits the landing sound.
+    if (task.heightForPos === CLIMB.FINISHED || task.heightForPos === CLIMB.FINISHED_V) {
+      this.onPlayerMovementSound?.(50, ped.position);
+      this.climbsFinished++;
+    }
     if (task.standing) { this.player.grounded = true; this.player.verticalSpeed = -0.4; this.jumpGlide = undefined; return; }
     this.player.verticalSpeed = ped.moveSpeed.z * 50;
     this.player.jumpMomentum = { x: ped.moveSpeed.x * 50, z: -ped.moveSpeed.y * 50 };
@@ -1247,15 +1260,17 @@ export class Simulation {
     if (task.heightForPos === CLIMB.FINISHED_V) this.playerInAir = false;
     this.jumpGlide = task.heightForPos === CLIMB.FINISHED_V ? undefined : { invalidClimb: task.invalid, pushMs: 0, climbJump: 0 };
   }
+  private checkIfJumpBlocked() {
+    if (!this.playerStuck) return this.checkPedJumpBlocked(this.player,this.playerCollider,this.playerBody);
+  }
   /** CTaskSimpleJump::CheckIfJumpBlocked (0x67D590). The ped position is one unit above the feet and ms_colModelPed1's
    * spheres sit at −0.2, 0.2 and 0.6. A 0.25 sphere 0.25 ahead, 0.25 above the head sphere, makes a climb jump; the
    * spheres shrunk to 0.3 and raised 0.75 touching anything block the jump. Peds block the jump (TestCollision) but
    * never make a climb jump (TestSphereAgainstWorld with peds off). */
-  private checkIfJumpBlocked(): 'blocked' | 'climbJump' | undefined {
-    if (this.playerStuck) return undefined;
-    const p = this.player.position, forward = { x: Math.sin(this.player.heading), z: Math.cos(this.player.heading) }, rotation = { x: 0, y: 0, z: 0, w: 1 };
+  checkPedJumpBlocked(actor:{position:Vec3;heading:number}, collider:RAPIER.Collider, body:RAPIER.RigidBody): 'blocked' | 'climbJump' | undefined {
+    const p = actor.position, forward = { x: Math.sin(actor.heading), z: Math.cos(actor.heading) }, rotation = { x: 0, y: 0, z: 0, w: 1 };
     const touches = (center: Vec3, radius: number, peds = true) => this.world.intersectionWithShape(center, rotation, new RAPIER.Ball(radius),
-      RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, this.playerCollider, this.playerBody, peds ? undefined : c => c.solverGroups() !== PED_SOLVER_GROUPS) !== null;
+      RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, collider, body, peds ? undefined : c => c.solverGroups() !== PED_SOLVER_GROUPS) !== null;
     if ([-.2, .2, .6].some(z => touches({ x: p.x, y: p.y + 1 + .75 + z, z: p.z }, .3))) return 'blocked';
     return touches({ x: p.x + forward.x * .25, y: p.y + 1 + .6 + .25, z: p.z + forward.z * .25 }, .25, false) ? 'climbJump' : undefined;
   }
@@ -1455,7 +1470,7 @@ export class Simulation {
     }else{
       // Walk axes tilt the pack. Cross/Square supply separate ascent/brake buttons (PC defaults Space/Shift).
       const dropped=pack.processControlInput({walkUpDown:-128*clamp(controls.y,-1,1),walkLeftRight:128*clamp(controls.x,-1,1),
-        accelerate:!!controls.jetPackInput?.accelerate,brake:!!controls.jetPackInput?.brake,cameraHeading:controls.cameraYaw,exitVehicle:controls.exitVehicle},wasGrounded,timeStep);
+        accelerate:!!controls.jetPackInput?.accelerate,brake:!!controls.jetPackInput?.brake,hover:controls.jetPackInput?.hover,cameraHeading:controls.cameraYaw,exitVehicle:controls.exitVehicle},wasGrounded,timeStep);
       // The frame the pack is dropped the ped stands still; the next one walks again.
       if(dropped==='drop'){this.dropJetPack();return;}
     }

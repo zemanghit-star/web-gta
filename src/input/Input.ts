@@ -140,9 +140,24 @@ export class Input {
   /** The touch controls' tilt steering, -1 (left) to 1 (right), while it steers a vehicle; undefined otherwise. */
   tilt?: number;
   /** A touch screen's analog stick, x right and y forward in -1..1; undefined while no thumb is on it. */
-  stick?: { x: number; y: number };
+  stick?: { x: number; y: number; bikeLean?: boolean };
   /** The stick is a game controller's left stick (GamepadInput) rather than the touch screen's. */
   stickFromPad = false;
+  /** Android CPad::GetAbortClimb and GetAutoClimb (0x49f194, 0x49f0b8).
+   * Widget 167 reports 128 times stick displacement, Y down, including
+   * joystick mappings 30/31 (0x506cec). Its >32 release also covers the
+   * raw pad's >64 check. Only a touch updates the widget's angle. */
+  climbStick(autoClimb:boolean,disabled=false){
+    if(disabled||!this.stick)return;
+    const {x,y}=this.stick;
+    if(y< -32/128)return 'drop';
+    if(!autoClimb)return;
+    if(y>64/128)return 'pull';
+    if(this.stickFromPad||y<=32/128)return;
+    // CWidgetRegionMove::Update 0x506af8. The native angular interval excludes exact zero.
+    const f=Math.fround,angle=f(f(Math.atan2(-y,x))+f(Math.PI/2));
+    if(angle>0&&angle<f(.4)||angle<0&&f(angle+f(2*Math.PI))>f(2*Math.PI-.4))return 'pull';
+  }
   /** The car-gun stick (CPad::GetCarGunLeftRight / UpDown) from the touch screen's Hydraulics button, x right and y down
    * in -1..1; undefined while no finger drags it. */
   carGunStick?: { x: number; y: number };
@@ -161,6 +176,18 @@ export class Input {
       if (code === first) return true;
     }
     return false;
+  }
+  /** CPad::GetJetpackHover checks the paired thrust buttons or look-left and look-right.
+   * A quick tap kept for physics must not join the next button after it was lifted. */
+  jetPackInput(disabled:boolean) {
+    if(disabled)return {accelerate:false,brake:false,hover:false};
+    return {accelerate:this.down('Space'),brake:this.down('ShiftLeft')||this.down('ShiftRight'),
+      hover:this.hoverHeld('touch')||this.hoverHeld('gamepad')||this.hoverHeld('physical')};
+  }
+  private hoverHeld(source:'touch'|'physical'|'gamepad') {
+    const keys=this.buttons[source];
+    return keys.get('Space')?.pendingRelease===false&&(keys.get('ShiftLeft')?.pendingRelease===false||keys.get('ShiftRight')?.pendingRelease===false)
+      || source!=='touch'&&keys.get('KeyQ')?.pendingRelease===false&&keys.get('KeyE')?.pendingRelease===false;
   }
   private physicallyHeld(code: string) {
     return this.buttons.physical.get(code)?.pendingRelease === false;
@@ -302,11 +329,22 @@ export class Input {
     const lean=this.activeStick?.y??(this.bicycleLean||Number(this.down('ArrowUp'))-Number(this.down('ArrowDown')));
     return {lean,pedals:{accelerate:Number(forward),reverse:Number(back)}};
   }
+  /** Use the separate weight axis with explicit pedals. Keep the single
+   * stick and arrow-only throttle shortcuts for ordinary riding. */
+  motorcycleControls(){
+    const controls=this.bicycleControls();
+    if(controls.pedals.accelerate||controls.pedals.reverse||this.stick?.bikeLean)return controls;
+    return {lean:this.bicycleLean,pedals:this.vehiclePedals()};
+  }
   bicycleLean=0;
-  /** Forward pushes the nose down. Only touch uses the nonlinear steering curve. */
-  aircraftControls(brake:boolean){
+  /** CPad::GetSteeringUpDown (Android 0x49ca4c). Forward pitches the
+   * nose down. The touch stick uses the same curve as lateral steering. */
+  vehiclePitch(){
     const stick=this.activeStick;
-    const pitch=stick?-(this.stickFromPad?stick.y:stickSteering(stick.y)):Number(this.down('ArrowDown'))-Number(this.down('ArrowUp'));
+    return stick?-(this.stickFromPad?stick.y:stickSteering(stick.y)):Number(this.down('ArrowDown'))-Number(this.down('ArrowUp'));
+  }
+  aircraftControls(brake:boolean){
+    const stick=this.activeStick,pitch=this.vehiclePitch();
     const roll=stick?(this.stickFromPad?stick.x:stickSteering(stick.x)):Number(this.down('KeyD'))-Number(this.down('KeyA'));
     return {pitch,roll,brake,throttle:Number(this.down('KeyW'))-Number(this.down('KeyS')),rudder:Number(this.down('KeyE'))-Number(this.down('KeyQ'))};
   }
