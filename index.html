@@ -29,6 +29,10 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <div id="startup" class="startup" role="dialog" aria-modal="true" aria-label="Startup video">
+      <video id="startup-video" src="%BASE_URL%startup.mp4" autoplay playsinline preload="auto"></video>
+      <p class="startup-skip">Click any button to skip</p>
+    </div>
     <div id="app">
       <div id="game-menu" class="menu-backdrop"><section class="menu" role="dialog" aria-modal="true" aria-labelledby="game-menu-title" tabindex="-1">
         <div class="menu-overview">
@@ -77,6 +81,54 @@
       </section></div>
     </div>
     <noscript><p>Enable JavaScript to play.</p></noscript>
-    <script type="module" src="/src/main.ts"></script>
+    <script>
+      (() => {
+        const startup = document.getElementById('startup');
+        const video = document.getElementById('startup-video');
+        if (!(startup instanceof HTMLElement) || !(video instanceof HTMLVideoElement)) return;
+
+        let skipping = false;
+        const onKeyDown = (event) => {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          skip();
+        };
+        const onPointerDown = (event) => {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          skip();
+        };
+        const skip = () => {
+          if (skipping) return;
+          skipping = true;
+          window.removeEventListener('keydown', onKeyDown, { capture: true });
+          window.removeEventListener('pointerdown', onPointerDown, { capture: true });
+          video.pause();
+          startup.remove();
+          window.dispatchEvent(new Event('startup-finished'));
+        };
+
+        window.addEventListener('keydown', onKeyDown, { capture: true });
+        window.addEventListener('pointerdown', onPointerDown, { capture: true });
+        video.addEventListener('ended', skip, { once: true });
+        video.addEventListener('error', () => {
+          console.warn('Startup video could not be loaded.');
+          skip();
+        }, { once: true });
+        video.play().catch((error) => {
+          if (error instanceof DOMException && error.name === 'NotAllowedError') {
+            video.muted = true;
+            video.play().catch(() => {
+              console.warn('Startup video could not autoplay.');
+              skip();
+            });
+            return;
+          }
+          console.warn('Startup video could not autoplay.', error);
+          skip();
+        });
+      })();
+    </script>
+    <script type="module" src="/src/start.ts"></script>
   </body>
 </html>

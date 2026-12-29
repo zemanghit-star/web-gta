@@ -998,3 +998,41 @@ kbd{font:inherit}
 .flight-target.textured::before,.flight-target.textured::after{border:none;border-radius:0;background:currentColor;mask:var(--frame) center/contain no-repeat}
 .flight-target.textured::after{mask-image:var(--sight);transform:none}
 :is(.widescreen,.paused,.script-hud-off) .flight-target{visibility:hidden}
+/* Startup video */
+.startup {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100dvh;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #000;
+}
+
+.startup video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 50%;
+}
+
+.startup-skip {
+  position: absolute;
+  left: 50%;
+  bottom: max(24px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .65);
+  color: #fff;
+  font: 12px/1.2 Arial, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
