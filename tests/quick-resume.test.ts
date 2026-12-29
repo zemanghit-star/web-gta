@@ -5,7 +5,8 @@ import {restoreOddJobScripts} from '../src/engine/androidMissionOrders';
 import {ScmRuntime} from '../src/engine/ScmRuntime';
 import {STAT_KILLS_SINCE_LAST_CHECKPOINT,STAT_TOTAL_LEGITIMATE_KILLS} from '../src/engine/ScmGameState';
 import {Progression,readCheckpointSlot} from '../src/simulation/Progression';
-import {captureCampaign} from '../src/simulation/campaignCheckpoint';
+import {updateVehicleTravelStats} from '../src/simulation/nativeVehicleTravel';
+import {captureCampaign,restoreCampaign} from '../src/simulation/campaignCheckpoint';
 import {NativeWanted} from '../src/simulation/nativeWanted';
 import {Simulation} from '../src/simulation/Simulation';
 import {WeaponInventory} from '../src/weapons/Inventory';
@@ -26,13 +27,30 @@ function setup(){
  return {r,records,storage,sim,inv,p,checkpoint};
 }
 
+test('travel continues across quick resume after restoring the campaign stat arrays',()=>{
+ const {r,sim,storage}=setup();
+ try{
+  const ride={modelId:460,modelFlags:0x4000400},v=[0,.25,0] as const;
+  updateVehicleTravelStats(r.game.stats,50/30,ride,14.25,v);
+  // A prior build stored only the campaign arrays, without compact travel history.
+  const legacy=new Progression(new WeaponInventory(),sim,storage,true,true);
+  expect(legacy.saveQuickResume({location:{...location,campaign:captureCampaign(r,1000,true)!}},quick)).toBe(true);
+  const loaded=new Progression(new WeaponInventory(),sim,storage,false,true,'resume');
+  const {runtime}=ScmRuntime.load(file),stats=runtime.game.stats;
+  loaded.bindHistoryStats(stats);
+  restoreCampaign(runtime,loaded.savedLocation!.campaign!,2000);
+  updateVehicleTravelStats(stats,50/30,ride,1.5,v);
+  expect([stats.get(9),stats.get(169)]).toEqual([15.75,52]);
+ }finally{sim.dispose();}
+});
+
 test('the reserved resume slot carries a full campaign without manual save effects',()=>{
  const {r,records,storage,sim,inv,p,checkpoint}=setup();
  try{
   const before=records.get(manual);
   const stats=r.game.stats;
   stats.set(136,3);stats.set(STAT_KILLS_SINCE_LAST_CHECKPOINT,2);stats.set(STAT_TOTAL_LEGITIMATE_KILLS,18);
-  inv.give(22,45);inv.select(22);sim.money=443;
+  inv.give(22,45);inv.select(22);sim.money=443;sim.displayMoney=319;
   expect(p.saveQuickResume(checkpoint,quick)).toBe(true);
   expect(p.hasQuickResume).toBe(true);
   expect(p.savedLocation).toBeUndefined();
@@ -44,13 +62,13 @@ test('the reserved resume slot carries a full campaign without manual save effec
   expect(records.get(manual)).toBe(before);
   const record=records.get(key)!;
   expect(JSON.parse(record)).toMatchObject({quick,visits:{safehouse:3},killStats:{pending:2,career:18}});
-  sim.money=0;
+  sim.money=sim.displayMoney=0;
   const restored=new WeaponInventory(),loaded=new Progression(restored,sim,storage,false,true,'resume');
   expect(loaded.resumed).toEqual(quick);
   expect(loaded.savedLocation).toEqual(expect.objectContaining(location));
   expect(loaded.savedLocation?.campaign).toEqual(checkpoint.location.campaign);
   expect(restored.selected).toBe(22);
-  expect(sim.money).toBe(443);
+  expect(sim.money).toBe(443);expect(sim.displayMoney).toBe(319);
   expect(loaded.save()).toBe(false);
   expect(loaded.save({location},loaded.checkpointSlots()![0])).toBe(true);
   expect(records.get(key)).toBe(record);
@@ -283,5 +301,19 @@ test('stale or rejected mission writes leave both records usable and an invalid 
    expect(new Progression(new WeaponInventory(),sim,storage,false,true,'autosave').hadSave).toBe(false);
    expect(new Progression(new WeaponInventory(),sim,storage,false,true,'resume').resumed).toEqual(quick);
   }
+ }finally{sim.dispose();}
+});
+
+test.each([63.5,176,219.75])('pause preserves current health %s independently of a trained maximum',health=>{
+ const {r,storage,sim,p,checkpoint}=setup();
+ try{
+  p.bindBodyStats(r.game.stats);r.game.stats.set(24,1000);
+  expect(p.saveQuickResume(checkpoint,{...quick,health})).toBe(true);
+  const loaded=new Progression(new WeaponInventory(),sim,storage,false,true,'resume');
+  const {runtime}=ScmRuntime.load(file);
+  loaded.bindBodyStats(runtime.game.stats);
+  runtime.game.playerInfo.updateMaxHealth(runtime.game.stats.get(24));
+  expect(runtime.game.playerInfo.maxHealth).toBe(220);
+  expect(loaded.resumed?.health).toBe(health);
  }finally{sim.dispose();}
 });

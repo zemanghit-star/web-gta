@@ -52,6 +52,8 @@ const STAT_STAMINA=22,STAT_MUSCLE=23,STAT_GIRLFRIEND_RESPECT=65,STAT_CLOTHES_RES
 /** eStats ids the script's own commands name. */
 export const STAT_PROGRESS_MADE=0,STAT_MAX_HEALTH=24,STAT_TOTAL_RESPECT=64,STAT_MISSION_ATTEMPTS=146,STAT_MISSIONS_PASSED=147,STAT_CITY_UNLOCKED=181,STAT_FLYING_SKILL=223,STAT_RESPECT_MISSION=224,STAT_RESPECT_MISSION_TOTAL=228,
  STAT_CALORIES=245,STAT_RIOT_MISSION_ACCOMPLISHED=335;
+export const STAT_FIRES_EXTINGUISHED=153,STAT_HIGHEST_FIREFIGHTER_MISSION_LEVEL=159;
+export const STAT_LIVES_SAVED_ON_AMBULANCE_MISSION=151,STAT_HIGHEST_PARAMEDIC_MISSION_LEVEL=158;
 export const STAT_PEOPLE_YOUVE_WASTED=121,STAT_CRIMINALS_KILLED_ON_VIGILANTE_MISSION=152,STAT_HIGHEST_VIGILANTE_MISSION_LEVEL=157,
  STAT_PHOTOGRAPHS_TAKEN=166,STAT_KILLS_SINCE_LAST_CHECKPOINT=176,STAT_TOTAL_LEGITIMATE_KILLS=177,STAT_FIRES_STARTED=216;
 const RESPECT_UNSEEN=-99;
@@ -94,19 +96,22 @@ export class ScmStats {
  private setInt(stat:number,value:number){const b=this.bound.get(stat);if(b)b.set(value);else this.ints[stat-STAT_FIRST_INT]=value;}
  private respectPrevious=RESPECT_UNSEEN;
  private respectThreshold=RESPECT_UNSEEN;
- /** CStats::UpdateRespectStat (PC 0x55BC50): round the native 24-bit arithmetic before comparing whole points. */
+ /** CStats::UpdateRespectStat (Android 0x4be400). Each FMADD rounds once, after
+  * adding the weighted contribution. A single float step can change recruitment. */
  updateRespect(money:number,territory:number,taggedPercent:number,maxRespect:boolean){
   const f=Math.fround;
-  const missionShare=f(f(this.int(STAT_RESPECT_MISSION)*1000)/Math.max(1,this.int(STAT_RESPECT_MISSION_TOTAL)));
+  const missionShare=f(f(f(this.int(STAT_RESPECT_MISSION))*1000)/Math.max(1,f(this.int(STAT_RESPECT_MISSION_TOTAL))));
   const extraTerritory=Math.max(0,f(f(territory)-f(.2)));
-  const street=f(this.float(STAT_RESPECT)*f(.4)),story=f(missionShare*f(.36));
-  const dating=f(this.float(STAT_GIRLFRIEND_RESPECT)*f(.03)),turf=f(f(extraTerritory*1250)*f(.05));
-  const partial=f(f(f(street+story)+dating)+turf);
-  const cashShare=Math.min(1,f(money*f(1e-7)));
-  const cashAndPartial=f(f(f(cashShare*1000)*f(.05))+partial);
-  const muscle=f(this.float(STAT_MUSCLE)*f(.03)),clothes=f(this.float(STAT_CLOTHES_RESPECT)*f(.03));
-  const tags=f((taggedPercent*10)*f(.05));
-  const total=maxRespect?1000:Math.max(0,f(f(f(cashAndPartial+muscle)+clothes)+tags));
+  const turfShare=f(f(extraTerritory*1000)/f(.8));
+  const cashShare=f(Math.min(1,f(f(money)/10_000_000))*1000);
+  let score=f(this.float(STAT_RESPECT)*f(.4));
+  score=f(score+missionShare*f(.36));
+  score=f(score+this.float(STAT_GIRLFRIEND_RESPECT)*f(.03));
+  score=f(score+turfShare*f(.05));
+  score=f(score+cashShare*f(.05));
+  score=f(score+this.float(STAT_MUSCLE)*f(.03));
+  score=f(score+this.float(STAT_CLOTHES_RESPECT)*f(.03));
+  const total=maxRespect?1000:Math.max(0,f(score+f(taggedPercent*10)*f(.05)));
   const previous=this.respectPrevious,threshold=this.respectThreshold;
   if(Math.trunc(previous)===Math.trunc(total))return;
   this.set(STAT_TOTAL_RESPECT,total);
@@ -124,8 +129,10 @@ export class ScmStats {
  private check(stat:number){
   requireAsset(Number.isInteger(stat)&&stat>=0&&(stat<STAT_FIRST_UNUSED||stat>=STAT_FIRST_INT&&stat<STAT_FIRST_INT+STAT_INT_COUNT),`Stat ${stat} has no PC 1.0 storage.`);
  }
+ /** Keep integer counters exact for saves, including values above 2^24. */
+ storedValue(stat:number){this.check(stat);return ScmStats.isFloat(stat)?this.float(stat):this.int(stat);}
  /** CStats::GetStatValue (0x558E40): integers are returned through float. */
- get(stat:number){this.check(stat);return ScmStats.isFloat(stat)?this.float(stat):Math.fround(this.int(stat));}
+ get(stat:number){return Math.fround(this.storedValue(stat));}
  /** CStats::SetStatValue (0x55A070). CheckForStatsMessage is HUD-only. */
  set(stat:number,value:number){
   this.check(stat);requireAsset(Number.isFinite(value),'Stat values must be finite.');
@@ -153,14 +160,18 @@ export class ScmStats {
   const restored=Math.min(gap,amount);
   hunger.hoursDidntEat=amount>=gap?0:Math.trunc(Math.max(0,Math.min(36,f(hunger.hoursDidntEat-f(amount/2)))));
   body.health=f(health+restored);
+  this.creditHealthRestored(restored);
+  if(calories&&amount>gap)this.increment(STAT_FAT,f(amount-gap)/2);
+ }
+ /** Android 0x4bb158 and 0x4bb4bc share m_AddToHealthCounter between meals and heart pickups. */
+ creditHealthRestored(restored:number){
   this.foodHealthCredit=(this.foodHealthCredit+Math.max(0,Math.trunc(restored)))>>>0;
-  if(f(this.foodHealthCredit)>this.foodHealthLimit){
+  if(Math.fround(this.foodHealthCredit)>this.foodHealthLimit){
    this.foodHealthCredit=0;
    const increase=this.foodHealthIncrease;
    this.increment(STAT_MAX_HEALTH,increase);
    if(increase>1&&this.get(STAT_MAX_HEALTH)<1000)this.onUpdateMessage?.(true,STAT_MAX_HEALTH,increase);
   }
-  if(calories&&amount>gap)this.increment(STAT_FAT,f(amount-gap)/2);
  }
  /** CStats::IncrementStat (0x55C1B0). Nonpositive amounts have no effect. */
  increment(stat:number,value:number){
@@ -205,18 +216,26 @@ export class ScmStats {
  static isCapped(stat:number){return CAPPED_STATS.has(stat);}
 }
 
-/** CWanted::SetMaximumWantedLevel (0x561E70) chaos table. */
-const MAXIMUM_CHAOS=[0,115,365,875,1800,3500,6900];
-
 interface PendingCustomPlate {text?:string;design?:number;spawn?:Promise<void>}
 
+export type PedRelationshipEdit=[from:number,to:number,set:number,cleared:number];
 export class ScmGameState {
+ /** CPedType starts from ped.dat. Keep the last SET and any subsequent
+  * CLEARs per directed pair, without storing individual peds' tables. */
+ readonly pedRelationships=new Map<number,PedRelationshipEdit>();
+ recordPedRelationship(id:number,from:number,to:number,set:boolean){
+  if(id<0||id>=5||from<0||from>=32||to<0||to>=32)return;
+  const key=from*32+to;
+  if(set)this.pedRelationships.set(key,[from,to,id,0]);
+  else{
+   const row:PedRelationshipEdit=this.pedRelationships.get(key)??[from,to,-1,0];
+   row[3]|=1<<id;this.pedRelationships.set(key,row);
+  }
+ }
  readonly stats=new ScmStats();
  /** CPlayerInfo's two-wheel, wheelie and stoppie counters, which the host runs each frame (CPlayerInfo::Process). */
  readonly wheelStats=new NativePlayerWheelStats((stat,value)=>this.stats.setNewRecord(stat,value));
  readonly clock=new ScmClock();
- // CWanted static initialisers (Wanted.cpp 0x561E70 region): level 6, chaos 9200.
- maximumWantedLevel=6;maximumChaosLevel=9200;
  /** CTheScripts::UnknownDebugStuff, which the debug command counts and nothing reads. */
  debugStuff=0;
  /** How many times the script dressed the player away from a shop. */
@@ -542,6 +561,10 @@ export class ScmGameState {
  /** CWanted for the player the script alters. A host hands over the player's own with useWanted; until then the
   * runtime keeps one of its own. */
  wanted=new NativeWanted();
+ // Android CWanted::CheatWantedLevel (0x4c63a4) raises the same limits
+ // read by scripts and saved by CSimpleVariablesSaveStructure.
+ get maximumWantedLevel(){return this.wanted.maximumWantedLevel;}
+ get maximumChaosLevel(){return this.wanted.maximumChaos;}
  /** Adopt the player's CWanted, carrying over what the script has set on it so far. */
  useWanted(wanted:NativeWanted){
   wanted.setMaximumWantedLevel(this.wanted.maximumWantedLevel);wanted.maximumChaos=this.wanted.maximumChaos;wanted.multiplier=this.wanted.multiplier;
@@ -599,7 +622,7 @@ export class ScmGameState {
  }
  setMaximumWantedLevel(level:number){
   requireAsset(Number.isInteger(level)&&level>=0&&level<=6,'SET_MAX_WANTED_LEVEL outside 0..6 is unreachable in the source.');
-  this.maximumWantedLevel=level;this.maximumChaosLevel=MAXIMUM_CHAOS[level];this.wanted.setMaximumWantedLevel(level);
+  this.wanted.setMaximumWantedLevel(level);
  }
  /** The one CWeather: the world's weather, which the script's forcing and releasing reach as the cheats' do. */
  weatherHost?:{forceWeather(type:number):void;forceWeatherNow(type:number):void;releaseWeather():void};

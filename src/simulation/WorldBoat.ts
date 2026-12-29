@@ -1,3 +1,5 @@
+import {stepCheatFlight} from './nativeCheatFlight';
+import {CHEATS} from './nativeCheats';
 import type {Vec3} from '../core/math';
 import type {PedestrianHit} from './vehiclePedContact';
 import {vehicleSolverGroups} from './solverGroups';
@@ -19,7 +21,7 @@ import {carriedByRecording,syncFrozenVehicle} from './nativeFrozenVehicle';
 import {usesRecordingMotion,type RecordedVehicle} from './recordingBody';
 import {NativeDrivingAnims} from './nativeDrivingAnims';
 import {vehicleDestroyed} from './vehicleDestroyed';
-import {boatDriverNeedsBreath} from './playerBreath';
+import {boatDriverNeedsBreath,boatSubmerged} from './playerBreath';
 import {splitThrottle,type VehiclePedals} from '../input/vehiclePedals';
 import {padSteeringAxis} from './nativeSteeringInput';
 import {Group,Quaternion,Vector3,type Scene} from 'three';
@@ -49,7 +51,7 @@ const IDLE_CONTROL_RANGE=150,BOAT_STREAM_RANGE=250,BOAT_CONTROL_FRAMES_PER_SECON
 const BOAT_CONTACT_BRIGHTNESS=.5;
 const ZERO_VELOCITY={x:0,y:0,z:0};
 export const PLAYABLE_BOATS:Readonly<Record<number,string>>={430:'Predator',446:'Squalo',452:'Speeder',453:'Reefer',454:'Tropic',472:'Coastguard',473:'Dinghy',484:'Marquis',493:'Jetmax',595:'Launch'};
-type Assets=Awaited<ReturnType<Awaited<ReturnType<typeof openStaticWorldVehicles>>['load']>>;
+type Assets=Awaited<ReturnType<Awaited<ReturnType<typeof openStaticWorldVehicles>>['load']>>&{colourIndices?:readonly number[];colors?:NativeCarColors};
 type BoatImpact={intensity:number;rising:boolean;source?:RAPIER.RigidBody};
 
 /** Drivable hulls over WATER.DAT. Buoyancy, wake trail, spray, drive forces,
@@ -177,7 +179,7 @@ export class WorldBoat extends DrivableVehicle {
   // CBoat's constructor: m_fTurnMass is half the handling's turn mass (0x6F2940), so the hull rolls and yaws twice as
   // readily as the rigid body its handling line describes.
   this.handling.values.turnMass=Math.fround(this.handling.values.turnMass*.5);
-  this.physical=installNativeVehicleBody(sim.world,assets.collision!,this.handling,{position,rotation:{x:0,y:Math.sin(heading/2),z:0,w:Math.cos(heading/2)}},{friction:.05,restitution:0});this.body=this.physical.body;this.car={body:this.body,root:this.root};
+  this.physical=installNativeVehicleBody(sim.world,assets.collision!,this.handling,{position,rotation:{x:0,y:Math.sin(heading/2),z:0,w:Math.cos(heading/2)}},{friction:.05,restitution:0});this.body=this.physical.body;this.car={body:this.body,root:this.root,setColors:colors=>this.paint?.setColors(colors)};
   const {min,max}=assets.collision.bounds,{mass,turnMass}=this.handling.values;
   this.nativeBody={mass,turnMass,boundsMin:{x:min[0],y:min[1],z:min[2]},boundsMax:{x:max[0],y:max[1],z:max[2]}};
   this.boundRadius=Math.hypot(Math.max(-min[0],max[0]),Math.max(-min[1],max[1]),Math.max(-min[2],max[2]));
@@ -186,7 +188,13 @@ export class WorldBoat extends DrivableVehicle {
    part.setSolverGroups(vehicleSolverGroups(part));
   }
   if(assets.model&&!assets.missingTextures.length){
-   try{this.visual=modelObject(assets.model,assets.textures,undefined,undefined,{worldLighting:true,ambient:this.ambient,carEnv:this.reflection.state});bindNativeCarDirt(this.visual.materialBindings).setLevel(randomSeed()%15);if(colors)bindNativeCarPaint(this.visual.materialBindings,assets.textures.find(t=>t.name==='vehiclelights128')).setColors(colors);this.root.add(this.visual.root);this.components=bindNativeBoatComponents(this.visual.root,this.modelId);}catch{this.visual=undefined;}
+   try{
+    this.visual=modelObject(assets.model,assets.textures,undefined,undefined,{worldLighting:true,ambient:this.ambient,carEnv:this.reflection.state});
+    bindNativeCarDirt(this.visual.materialBindings).setLevel(randomSeed()%15);
+    this.paint=bindNativeCarPaint(this.visual.materialBindings,assets.textures.find(t=>t.name==='vehiclelights128'));
+    if(colors)this.paint.setColors(colors);
+    this.root.add(this.visual.root);this.components=bindNativeBoatComponents(this.visual.root,this.modelId);
+   }catch{this.visual=undefined;}
   }
   if(this.visual)this.waterDepth=attachBoatWaterDepth(this.root,this.modelId);
   scene.add(this.root);
@@ -352,6 +360,7 @@ export class WorldBoat extends DrivableVehicle {
   if(this.wrecked){const mass=this.handling.values.mass,floor=mass*.008*100/125;if(floor<this.water.buoyancy)this.water.buoyancy=Math.max(floor,this.water.buoyancy-mass*.001*.008*dt*30);}
   this.processFire(dt,camera);
   this.floatOnWater(dt,recorded);
+  if(this.sim.cheatFlight&&!recorded)stepCheatFlight(this.sim.cheatFlight,this,dt,'boat',this.occupied?0:3,true);
   if(!recorded)this.holdAnchor();
   this.stepVelocity=recorded?undefined:{...this.body.linvel()};
   const v=this.body.linvel(),speed=Math.hypot(v.x,v.z)/50;
@@ -369,8 +378,11 @@ export class WorldBoat extends DrivableVehicle {
  gunSwitchedOff=false;
  /** bOnWater from the last ProcessBoatControl. */
  private onWater=false;
+ private underwater=false;
  /** ProcessBoatControl's physical submerged flag: buoyancy exceeds its native mass/timestep threshold. */
  get submergedInWater(){return this.onWater;}
+ /** CWidgetPlayerInfo checks both vehicle flags, independent of the occupied seat. */
+ get occupantsUnderwater(){return this.underwater;}
  /** Actual drawn static-propeller origins, retaining primary/secondary slots when a frame is missing. */
  propellerPositions(){return this.components?.propellerPositions()??[undefined,undefined];}
  /** m_GasPedal, m_BrakePedal, m_fRawSteerAngle and m_fSteerAngle as CBoat::ProcessControlInputs keeps them. */
@@ -412,7 +424,7 @@ export class WorldBoat extends DrivableVehicle {
   this.steerAngle=f(this.rawSteer*lock);
  }
  private floatOnWater(dt:number,recorded:boolean){
-  this.onWater=false;
+  this.onWater=false;this.underwater=false;
   // cBuoyancy asks GetWaterLevel at the body's own height with its bTouchingWater (iOS 0x10045f9f0), so
   // limited-depth water far over it, or water far under it, is none.
   const hook=this.waterLevel;if(!hook){this.inWater=false;return;}
@@ -427,7 +439,8 @@ export class WorldBoat extends DrivableVehicle {
   // FindWaterLevelNorm asks each hull point's water with its swell normal, at the hull's height, touching.
   state.waterNormal=(x,y,out)=>{hook(x,y,waterHeight,true,out);};
   const result=applyNativeBoatBuoyancy(state,level,dt*50,sample,1,this.hitWall);
-  if(this.occupied&&this.sim.player.health>0&&result.inWater&&boatDriverNeedsBreath(result.force,state.mass,dt*50,state.up[2],moveSpeed[0],moveSpeed[1]))this.sim.handlePlayerBreath(dt);
+  this.underwater=result.inWater&&boatDriverNeedsBreath(result.force,state.mass,dt*50,state.up[2],moveSpeed[0],moveSpeed[1]);
+  if(this.underwater&&this.occupied&&this.sim.player.health>0)this.sim.handlePlayerBreath(dt);
   // Bow spray from partly submerged edges once per native 30 fps frame.
   this.splashClock+=dt;
   if(sample.sample&&this.splashClock>=1/30){
@@ -435,7 +448,7 @@ export class WorldBoat extends DrivableVehicle {
    for(const edge of nativeBuoyancySplashEdges(sample.sample)){const particles=nativeSplashParticles({...state,moveSpeed},edge.from,edge.to);if(particles){this.splashes.push(...particles);this.splashReport=moveSpeed;}}
   }
   this.water.touching=state.touchingWater;this.inWater=result.inWater;this.immersion=result.inWater?result.immersion:0;
-  const onWater=result.inWater&&result.force>dt*50*state.mass*.0008;this.onWater=onWater;
+  const onWater=result.inWater&&boatSubmerged(result.force,state.mass,dt*50);this.onWater=onWater;
   // Recorded velocity owns the hull's motion. The buoyancy sample still drives the spray and wake.
   if(recorded){this.lastImmersion=this.immersion;return;}
   // cBuoyancy::ProcessBuoyancyBoat answers for a boat whenever the water level is known, with no force when no hull
@@ -594,6 +607,7 @@ export class WorldBoat extends DrivableVehicle {
  }
  contactBrightness(_night:number){return BOAT_CONTACT_BRIGHTNESS;}
  setLighting(rgb:readonly number[]|undefined,multiplier:number,night:number,lights?:NativePointLights,worldAmbient?:readonly number[]){
+  this.components?.setHullHidden(CHEATS.isActive('invisibleCar'));
   const contact=worldAmbient?nativeContactLightMultiplier(worldAmbient,BOAT_CONTACT_BRIGHTNESS):1;
   const darkening=this.wrecked?1:setNativePhysicalLighting(this.ambient,rgb,multiplier*contact,contact,this.root,lights);
   if(this.reflection){
@@ -606,7 +620,8 @@ export class WorldBoat extends DrivableVehicle {
   snapshot(){return {inWater:this.inWater,immersion:+this.immersion.toFixed(3),modelId:this.modelId,name:this.name,health:this.health,wrecked:this.wrecked,onFire:this.onFire,occupied:this.occupied,wake:this.wake.coords.length,splashes:this.splashes.length,position:{...this.body.translation()},velocity:{...this.body.linvel()}};}
  /** What the script's vehicle host reads of any vehicle: the body under `car`, the heading as WorldCar's (the
   * body's yaw turned half round), and whether it has gone. `car.root` is what the occupant renderer seats riders on. */
- readonly car:{body:RAPIER.RigidBody;root:Group};disposed=false;
+ private paint?:ReturnType<typeof bindNativeCarPaint>;
+ readonly car:{body:RAPIER.RigidBody;root:Group;setColors:(colors:NativeCarColors)=>void};disposed=false;
  /** A script's vehicle (CVehicle's MISSION_VEHICLE creation): the population never removes it; the script lets it go. */
  missionCar=false;
  /** CVehicle::bConsideredByPlayer, which SET_VEHICLE_IS_CONSIDERED_BY_PLAYER clears: the player's enter search passes it over. */

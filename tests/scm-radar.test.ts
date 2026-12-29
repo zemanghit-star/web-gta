@@ -19,10 +19,11 @@ test('blip handles encode slot and counter, go stale on clear and wrap the count
  expect(radar.traces[0]).toMatchObject({colour:7,entityHandle:77,type:BLIP_CHAR});
  expect(radar.setEntityBlip(BLIP_PICKUP,5,BLIP_DISPLAY_BLIPONLY)).toBe(0x10001);expect(radar.traces[1].colour).toBe(1);
  radar.traces[2].counter=0xfffe;expect(radar.setCoordBlip(BLIP_COORD,{x:0,y:0,z:0},1)).toBe(0x10002);
- expect(radar.index(-1)).toBe(-1);expect(()=>radar.index(0x10000|200)).toThrow('past');
+ expect(radar.index(-1)).toBe(-1);expect(()=>radar.index(0x10000|250)).toThrow('past');
 });
 
-test('the table holds 175 traces and attribute changes ignore stale handles',()=>{
+test('the table holds 250 traces and attribute changes ignore stale handles',()=>{
+ expect(MAX_RADAR_TRACES).toBe(250);
  const radar=new ScmRadar();const handles:number[]=[];
  for(let i=0;i<MAX_RADAR_TRACES;i++)handles.push(radar.setCoordBlip(BLIP_COORD,{x:i,y:0,z:0},BLIP_DISPLAY_BOTH));
  expect(radar.tracked).toBe(MAX_RADAR_TRACES);expect(radar.setCoordBlip(BLIP_COORD,{x:0,y:0,z:0},3)).toBe(-1);
@@ -35,14 +36,14 @@ test('the table holds 175 traces and attribute changes ignore stale handles',()=
  radar.changeColour(short,4);radar.changeScale(short,3);radar.changeBrightness(short,0);radar.setSprite(short,25);radar.setAlwaysDisplayInZoom(short,true);radar.setFriendly(short,true);radar.setFade(short,true);
  expect(radar.traces[10]).toMatchObject({colour:4,blipSize:3,bright:false,sprite:25,remain:true,friendly:true,fade:true});
  radar.isDrawingMap=()=>true;radar.changeScale(short,5);expect(radar.traces[10].blipSize).toBe(1);
- radar.setCoordBlipAppearance(short,BLIP_FLAG_THREAT);expect(radar.traces[10].appearance).toBe(0);
+ radar.setCoordBlipAppearance(short,BLIP_FLAG_THREAT);expect(radar.traces[10].coordAppearance).toBe(1);
+ radar.setCoordBlipAppearance(short,9);expect(radar.traces[10].coordAppearance).toBe(1);
  const car=radar.setEntityBlip(BLIP_CAR,4,3);
  expect(car).toBe(-1); // full again
  // Coordinate blips carry entity handle 0, so a type/handle sweep clears every one of them.
  radar.clearBlipForEntity(BLIP_CHAR,0);expect(radar.tracked).toBe(MAX_RADAR_TRACES);
  radar.clearBlipForEntity(BLIP_COORD,0);expect(radar.tracked).toBe(0);
- const carBlip=radar.setEntityBlip(BLIP_CAR,4,3);radar.setCoordBlipAppearance(carBlip,BLIP_FLAG_THREAT);expect(radar.traces[0].appearance).toBe(1);
- radar.setCoordBlipAppearance(carBlip,9);expect(radar.traces[0].appearance).toBe(1);
+ const carBlip=radar.setEntityBlip(BLIP_CAR,4,3);radar.setCoordBlipAppearance(carBlip,BLIP_FLAG_THREAT);expect(radar.traces[0]).toMatchObject({coordAppearance:0,appearance:0});
 });
 
 test('blip commands allocate, adjust, test and remove traces through script handles',()=>{
@@ -79,4 +80,17 @@ test('coord blips put a height at MAP_Z_LOW_LIMIT on the ground, and the _OLD fo
  expect(t[3]).toMatchObject({type:BLIP_CAR,entityHandle:55,display:1,blipSize:1,colour:7});
  expect(t[4]).toMatchObject({type:BLIP_CHAR,entityHandle:66,display:3,blipSize:3});
  expect(t[5].position.z).toBe(7);
+});
+
+test('reusing an untracked save slot resets display flags and retains its counter',()=>{
+ const radar=new ScmRadar();
+ for(const type of [BLIP_CHAR,BLIP_COORD]){
+  const previous=radar.setEntityBlip(BLIP_CHAR,21,BLIP_DISPLAY_BOTH);
+  const t=radar.traces[radar.index(previous)];
+  Object.assign(t,{friendly:true,shortRange:true,remain:true,fade:true,tracking:false});
+  const next=type===BLIP_COORD?radar.setCoordBlip(type,{x:1,y:2,z:3},3):radar.setEntityBlip(type,32,3);
+  expect(next).toBe(previous+0x10000);
+  expect(t).toMatchObject({type,friendly:false,shortRange:false,remain:false,fade:false,tracking:true});
+  radar.clearBlip(next);
+ }
 });

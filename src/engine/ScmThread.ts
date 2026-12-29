@@ -5,7 +5,7 @@ import {createScmDecodeBuffer,decodeScmInstructionInto,type ScmInstruction,type 
 import {requireAsset} from '../assets/binary';
 import {ScmStrings} from './ScmStrings';
 import {NATIVE_NOP_OPCODES} from './ScmNativeNops';
-import {RANDOM_SAMPLE_MAX,randomFloatInRange,randomIntInRange} from './nativeRandomRange';
+import {RANDOM_SAMPLE_MAX,randomFloatInRange,scriptRandomIntInRange} from './nativeRandomRange';
 import {SCM_GAME_COMMANDS} from './ScmGameCommands';
 import {SCM_COMMAND_OUTPUTS,SCM_CONDITION_COMMANDS} from './scmCommandSignatures';
 import type {ScmGameState} from './ScmGameState';
@@ -1395,20 +1395,26 @@ export class ScmThread {
   * yielding a runaway script and changing original cooperative scheduling. */
  /** CTimer::ms_fTimeStep for the frame being run, for the commands that move things by it. */
  timeStep?:number;
- run(nowMs:number,budget=10000,timeStep?:number):'waiting'|'waiting-for-scene'|'terminated'{
+ /** Only an in-flight browser asset can resume inside this pass. */
+ assetWait?:{ready:Promise<unknown>;budget:number};
+ run(nowMs:number,budget=10000,timeStep?:number,continuing=false):'waiting'|'waiting-for-scene'|'terminated'{
   requireAsset(Number.isInteger(nowMs)&&nowMs>=0&&nowMs<=0xffffffff,'Invalid SCM clock.');
+  // Charge every attempted command, including a pending command that
+  // keeps reporting a new dependency after its promise has resolved.
+  if(continuing&&budget===0)throw new Error(`SCM instruction watchdog at ${this.ip}`);
   requireAsset(Number.isInteger(budget)&&budget>0,'Invalid SCM instruction budget.');
   requireAsset(timeStep===undefined||Number.isFinite(timeStep)&&timeStep>=0,'Invalid SCM timestep.');
   this.timeStep=timeStep;
+  this.assetWait=undefined;
   if(this.terminated)return 'terminated';
   // CRunningScript::Process: with a scene-skip label set, the skip button sends the thread there at once, waking it,
   // and blanks the big message (CHud::m_BigMessage[1]).
-  this.skipPolled=false;
-  if(this.sceneSkipIp&&this.host?.world?.isCutsceneSkipButtonBeingPressed?.()){
+  if(!continuing)this.skipPolled=false;
+  if(!continuing&&this.sceneSkipIp&&this.host?.world?.isCutsceneSkipButtonBeingPressed?.()){
    this.host.game?.messages.onClearBigMessage?.(1);
    this.initialCollisionWait=undefined;this.ip=this.target(this.sceneSkipIp);this.sceneSkipIp=undefined;this.wakeTime=0;
   }
-  this.host?.beforeCommands?.(this);
+  if(!continuing)this.host?.beforeCommands?.(this);
   if(nowMs<this.wakeTime)return 'waiting';
   for(let count=0;count<budget;count++){
    const bytes=this.executingMain?this.globalSpace:this.scriptSpace;
@@ -1418,6 +1424,7 @@ export class ScmThread {
     try{adjust(this,this.decoded);}
     catch(error){
      if(!(error instanceof ScmEntityPending))throw error;
+     if(error.ready)this.assetWait={ready:error.ready,budget:budget-count-1};
      this.wakeTime=nowMs>>>0;return 'waiting';
     }
    }
@@ -1465,10 +1472,9 @@ export class ScmThread {
     const destination=p[op===153?0:2];this.variable(destination);
     const kind:NumericKind=op===520?'float':'int';
     const sample=this.host.nextRandom();
-    // GENERATE_RANDOM_INT stores the raw sample; the range commands share
-    // the CGeneral interpolation with the rest of the engine.
+    // GENERATE_RANDOM_INT stores the raw sample. Only 0209 uses the mobile integer scaling.
     const value=op===153?sample
-     :kind==='int'?randomIntInRange(sample,this.read(p[0],'int'),this.read(p[1],'int'))
+     :kind==='int'?scriptRandomIntInRange(sample,this.read(p[0],'int'),this.read(p[1],'int'))
      :randomFloatInRange(sample,this.read(p[0],'float'),this.read(p[1],'float'));
     if(op===153)requireAsset(Number.isInteger(sample)&&sample>=0&&sample<=RANDOM_SAMPLE_MAX,'Invalid native random sample.');
     this.write(destination,value,kind);
@@ -1544,7 +1550,11 @@ export class ScmThread {
     try{handler(this,p,i,nowMs);}
     catch(error){
      if(error instanceof MissingWorldAdapter&&this.host?.skipUnported?.(this,error))this.skipCommand(i);
-     else{if(!(error instanceof ScmEntityPending))throw error;this.wakeTime=nowMs>>>0;return error instanceof ScmScenePending?'waiting-for-scene':'waiting';}
+     else{
+      if(!(error instanceof ScmEntityPending))throw error;
+      if(error.ready)this.assetWait={ready:error.ready,budget:budget-count-1};
+      this.wakeTime=nowMs>>>0;return error instanceof ScmScenePending?'waiting-for-scene':'waiting';
+     }
     }
    }
    this.ip=next;

@@ -3,9 +3,12 @@ import {quaternionFromRows} from '../engine/ScmObjects';
 import type {ScmRuntime} from '../engine/ScmRuntime';
 import {reorthogonaliseVehicleBasis} from './nativeVehicleQuaternion';
 import {PLAYER_VEHICLE_HANDLE,type SavedTrainPlacement,type ScmVehiclePool,type ScriptVehiclePlacement} from './ScmVehiclePool';
+import type {PhysicalProofs} from '../combat/nativePhysicalProofs';
 import type {NativeCarDamage} from './nativeCarDamage';
 import {VEHICLE_SLOT_CAPACITY} from './nativeVehicleSlots';
 import type {NativeTrainCarriage} from './nativeTrain';
+import {FREEBIE_MODEL,setDriverFreebie,type FreebieVehicle} from '../vehicle/nativeFreebies';
+import type {SavedVehicleWater} from './nativeBuoyancy';
 import {TRAIN_TRACK_FILES} from './nativeTrainTracks';
 
 interface SavedDamage extends NativeCarDamage {visible:boolean}
@@ -22,6 +25,15 @@ interface SavedVehicle {
  lock:number;
  dirt:number;
  upgradedStereo?:true;
+ freebies?:boolean;
+ pendingClub?:true;
+ proofs?:PhysicalProofs;
+ onlyDamagedByPlayer?:true;
+ canBeDamaged?:false;
+ takeLessDamage?:true;
+ tyresDontBurst?:true;
+ heavy?:true;
+ water?:SavedVehicleWater;
  damage?:SavedDamage;
  train?:SavedTrainPlacement;
 }
@@ -98,8 +110,9 @@ export function captureVehicles(runtime:ScmRuntime,pool:ScmVehiclePool<unknown>,
    if(prior)rows.push({...prior});
    continue;
   }
-  const entity=(synthetic?driver?.entity:pool.entity(handle)) as {modelId?:number;dirtLevel?:number;damageState?:NativeCarDamage;visiblyDamaged?:boolean;upgradedStereo?:boolean;
-   train?:boolean;occupied?:boolean;carriage?:NativeTrainCarriage;colourIndices?:readonly number[]}|undefined;
+  const entity=(synthetic?driver?.entity:pool.entity(handle)) as {modelId?:number;dirtLevel?:number;proofs?:PhysicalProofs;onlyDamagedByPlayer?:boolean;canBeDamaged?:boolean;
+   saveWater?:()=>SavedVehicleWater|undefined;takeLessDamage?:boolean;tyresDontBurst?:boolean;heavy?:boolean;damageState?:NativeCarDamage;visiblyDamaged?:boolean;upgradedStereo?:boolean;
+   freebies?:boolean;freebieModelRequested?:boolean;train?:boolean;occupied?:boolean;carriage?:NativeTrainCarriage;colourIndices?:readonly number[]}|undefined;
   if(!entity)continue;
   const model=entity.modelId??(synthetic?undefined:pool.modelOf(handle));
   if(typeof model!=='number')continue;
@@ -115,14 +128,33 @@ export function captureVehicles(runtime:ScmRuntime,pool:ScmVehiclePool<unknown>,
   const d=entity.damageState;
   const damage=d&&(entity.visiblyDamaged||d.panels.some(Boolean)||d.doors.some(Boolean)||d.wheels.some(Boolean)||d.lights.some(Boolean))
    ?{panels:d.panels.slice(),doors:d.doors.slice(),wheels:d.wheels.slice(),lights:d.lights.slice(),visible:!!entity.visiblyDamaged}:undefined;
+  const water=entity.saveWater?.();
   const slot=synthetic?driver?.slot:pool.slotOf(handle);
   if(slot!==undefined)liveSlots.add(slot);
   const paint=train&&entity.colourIndices;
   const colours=paint?{primary:paint[0],secondary:paint[1],tertiary:paint[2],quaternary:paint[3]}:w.vehicleColours(read);
   rows.push({handle,model,...(slot!==undefined?{slot}:{}),...(damage?{damage}:{}),...(train?{train}:{}),position,heading,
+   // Android CVehicle::Save 0x565e88 copies physicalFlags into the save at +0x70.
+   // Even an all-false SET_CAR_PROOFS must survive a new Rhino's constructor.
+   ...(entity.proofs?{proofs:{...entity.proofs}}:{}),
+   // Commands 682 and 1013 also set physicalFlags (0x419b90) and
+   // vehicleFlags (0x425144) independently of the five proof bits.
+   ...(entity.onlyDamagedByPlayer?{onlyDamagedByPlayer:true as const}:{}),
+   ...(entity.canBeDamaged===false?{canBeDamaged:false as const}:{}),
+   // SET_CAR_STRONG (0x41edd0) and SET_CAN_BURST_CAR_TYRES
+   // (0x429190, inverted) use bits 15 and 31 in the same saved vehicleFlags.
+   ...(entity.takeLessDamage?{takeLessDamage:true as const}:{}),
+   ...(entity.tyresDontBurst?{tyresDontBurst:true as const}:{}),
+   // Extract restores the heavy flag and mass pair (0x56458c–0x5645a0).
+   ...(entity.heavy?{heavy:true as const}:{}),
+   ...(water?{water}:{}),
    // CVehicle::Save (0x565e68) keeps vehicleFlags, including bUpgradedStereo.
    // The fitted parts, remap and nitro in a garage's CStoredCar are separate.
    ...(entity.upgradedStereo?{upgradedStereo:true as const}:{}),
+   // SetDriver spends bFreebies on entry. Police cars re-arm it for
+   // the shotgun, while a Caddy leaves a separate club request pending.
+   ...(entity.freebies!==undefined?{freebies:entity.freebies}:{}),
+   ...(model===FREEBIE_MODEL.caddy&&entity.freebieModelRequested?{pendingClub:true as const}:{}),
    rotation:basis&&quaternionFromRows(basis.right,basis.forward,basis.up),
    health,colours,lock:w.vehicleDoorLockStatus?.(read)??1,dirt:entity.dirtLevel??0});
   if(driven){
@@ -168,6 +200,20 @@ export function prepareVehicles(runtime:ScmRuntime,pool:ScmVehiclePool<unknown>,
   check(p&&[p.x,p.y,p.z,row.heading,row.health,row.dirt].every(finite)&&row.health>0&&row.dirt>=0&&row.dirt<=15);
   check(c&&[c.primary,c.secondary,c.tertiary,c.quaternary].every(byte)&&byte(row.lock));
   check(row.upgradedStereo===undefined||row.upgradedStereo===true);
+  check(row.freebies===undefined||(!row.train&&typeof row.freebies==='boolean'));
+  check(row.pendingClub===undefined||(row.pendingClub===true&&model===FREEBIE_MODEL.caddy&&row.freebies!==undefined));
+  check(row.onlyDamagedByPlayer===undefined||row.onlyDamagedByPlayer===true);
+  check(row.canBeDamaged===undefined||row.canBeDamaged===false);
+  check(row.takeLessDamage===undefined||row.takeLessDamage===true);
+  check(row.tyresDontBurst===undefined||row.tyresDontBurst===true);
+  check(row.heavy===undefined||row.heavy===true);
+  if(row.water!==undefined){
+   const s=row.water;
+   check(!row.train&&s&&typeof s.touching==='boolean'&&finite(s.scale)&&s.scale>0&&s.scale<=(row.heavy?2:1));
+   check(s.touching||row.heavy===true&&s.scale===1);
+  }
+  const flags=row.proofs;
+  if(flags!==undefined)check(flags&&[flags.bullet,flags.fire,flags.explosion,flags.collision,flags.melee].every(v=>typeof v==='boolean'));
   const d=row.damage;
   if(d!==undefined)check(d&&typeof d.visible==='boolean'&&states(d.doors,6,4)&&states(d.panels,7,3)&&states(d.wheels,4,2)
    &&Array.isArray(d.lights)&&d.lights.length===4&&Array.from(d.lights).every(v=>typeof v==='boolean'));
@@ -191,10 +237,28 @@ export function prepareVehicles(runtime:ScmRuntime,pool:ScmVehiclePool<unknown>,
    // The saved position is already the body's centre. Don't apply the model's height again.
    // A restored engine is projected onto its rails and painted at creation.
    if(!row.train)pool.setPosition(handle,position);
-   pool.apply(handle,()=>{
+   pool.apply(handle,entity=>{
     pending.delete(handle);
     const w=runtime.world;
+    // CVehicleSaveStructure::Extract 0x56458c restores the flags in full.
+    // A legacy save without this field keeps the model's initial protections.
+    if(row.proofs)w?.setVehicleProofs?.(handle,{...row.proofs});
+    if(row.onlyDamagedByPlayer)w?.setVehicleOnlyDamagedByPlayer?.(handle,true);
+    if(row.canBeDamaged===false)w?.setVehicleCanBeDamaged?.(handle,false);
+    if(row.takeLessDamage)w?.setVehicleStrong?.(handle,true);
+    if(row.tyresDontBurst)w?.setVehicleCanBurstTyres?.(handle,false);
+    if(row.heavy)w?.setVehicleHeavy?.(handle,true);
+    if(row.water)(entity as {restoreWater?:(water:SavedVehicleWater)=>void}).restoreWater?.(row.water);
     if(row.train){w?.setVehicleHealth?.(handle,health);return;}
+    // Extract restores vehicleFlags (+0x568) before LoadVehiclePool
+    // seats CJ. Older driver saves already include entry rewards in
+    // the player state. Rebuild the flag without paying those again.
+    const bonus=entity as FreebieVehicle;
+    if(typeof bonus.freebies==='boolean'){
+     if(row.freebies!==undefined)bonus.freebies=row.freebies;
+     else if(data.driver===handle)setDriverFreebie(bonus);
+     if(row.pendingClub)bonus.freebieModelRequested=true;
+    }
     if(q)w?.setVehicleQuaternion?.(handle,q.x,q.y,q.z,q.w);
     w?.changeVehicleColour?.(handle,c.primary,c.secondary);
     w?.setExtraCarColours?.(handle,c.tertiary,c.quaternary);

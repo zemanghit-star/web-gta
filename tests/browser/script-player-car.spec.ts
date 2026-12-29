@@ -89,9 +89,14 @@ test('the script puts the player in its car, moves him, and takes him out',async
   inv.setTotalAmmo(22,0);const none=w.pedWeaponAmmo(1,22);inv.give(22,60);return {speed:w.pedSpeed(1),none,pistol:w.pedWeaponAmmo(1,22),total:inv.ammo.get(22).clip+inv.ammo.get(22).reserve};});
  expect(own.none).toBe(0);expect(own.pistol).toBe(own.total);expect(own.pistol).toBeGreaterThan(0);expect(own.speed).toBeGreaterThanOrEqual(0);expect(own.speed).toBeLessThan(15);
  // SET_CHAR_HEALTH on the player: capped at CPlayerInfo::m_nMaxHealth, and 0 kills him.
- const health=await page.evaluate(()=>{const g=(window as any).__game,w=g.missionForProfiling().runtime.world,out:number[]=[];
-  w.setPedHealth(1,50);out.push(g.state().player.health);w.setPedHealth(1,500);out.push(g.state().player.health);return out;});
- expect(health).toEqual([50,100]);
+ const health=await page.evaluate(()=>{
+  const g=(window as any).__game,{world,game}=g.missionForProfiling().runtime;
+  world.setPedHealth(1,50);const injured=g.state().player.health;
+  world.setPedHealth(1,500);
+  return {stat:game.stats.get(24),cap:game.playerInfo.maxHealth,injured,healed:g.state().player.health};
+ });
+ // Android's starting stat converts to 125.18 and the player info byte stores 125.
+ expect(health).toEqual({stat:569,cap:125,injured:50,healed:125});
  await page.evaluate(()=>(window as any).__game.missionForProfiling().runtime.world.killPed(1));
  expect(await page.evaluate(()=>(window as any).__game.state().player.health)).toBe(0);
  expect(errors).toEqual([]);
@@ -145,7 +150,7 @@ test('the no-offset form moves an occupied car when called on its driver or pass
   w.warpPedIntoCar(1,car);
   const before=m.vehicles.positionOf(car),point={x:before.x+3,y:before.y,z:before.z};
   w.setPedCoordinatesNoOffset(npc,point.x,point.y,point.z);
-  const passenger=m.vehicles.positionOf(car),base=-c.nativeBody.boundsMin.z;
+  const passenger=m.vehicles.positionOf(car),base=c.scriptBaseOffset;
   w.setPedCoordinatesNoOffset(1,point.x+3,point.y,point.z);
   const driver=m.vehicles.positionOf(car);
   return {point,passenger,driver,base,npcRide:w.pedVehicle(npc),playerRide:w.pedVehicle(1)};

@@ -1,3 +1,4 @@
+import {CHEATS} from './nativeCheats';
 import {matrixFromNative,vectorFromNative} from '../core/nativeArrays';
 import {assertNativeVehicleTerrainSupport} from './nativeVehicleTerrainSupport';
 import {NativeCarReflection} from '../assets/nativeCarEnvMap';
@@ -120,6 +121,8 @@ export function installNativeCar(world:RAPIER.World,scene:Scene,assets:NativeCar
   const physical=installNativeVehicleBody(world,collision,assets.handling,pose,contact,assets.vehicle.id===530),root=new CarRoot();root.name=assets.vehicle.model;
   const ambient=nativePhysicalAmbientState(),reflection=new NativeCarReflection(),carEnv=reflection.state;let scorched=false;
   let lod:ReturnType<typeof bindNativeCarLod>|undefined;
+  // Vortex uses this suspension adapter but CPlane::Render draws its hull (Android 0x6cf208).
+  const wheelsOnly=()=>assets.vehicle.id!==539&&CHEATS.isActive('invisibleCar');
   let hovercraftVisuals:ReturnType<typeof bindNativeHovercraftVisuals>|undefined;
   let paint:ReturnType<typeof bindNativeCarPaint>|undefined;
   let lights:ReturnType<typeof bindNativeCarLightMaterials>|undefined;
@@ -162,7 +165,7 @@ export function installNativeCar(world:RAPIER.World,scene:Scene,assets:NativeCar
    const drawn:DrawnPart={paint:bindNativeCarPaint(part.materialBindings,assets.lightTexture),ok,dam,component,role,replaced,everyDetail};
    if(currentColors)drawn.paint.setColors(currentColors);
    part.setNight(currentNight);parts.set(part,drawn);applyPartDamage(drawn);if(currentAlpha<1)setAlpha(currentAlpha);
-   part.root.visible=everyDetail||!lod||lod.detail==='high';
+   part.root.visible=everyDetail||!lod||!wheelsOnly()&&lod.detail==='high';
    return part;
   };
   let currentColors=assets.colors,currentNight=0,currentAlpha=1;
@@ -241,6 +244,9 @@ export function installNativeCar(world:RAPIER.World,scene:Scene,assets:NativeCar
     stepHovercraftVisuals(speed:number,timeStep:number,forwardSpeed:number,rightSpeed:number){
       hovercraftVisuals?.step(speed,timeStep,wheelCurrent,forwardSpeed,rightSpeed);
     },
+    // SetupSuspensionLines (Android 0x6a1a2c) lowers the model minimum to the
+    // first line's endpoint. Keep its original value before hydraulics move the lines.
+    frontSuspensionBottom:lines.frontLeft.end.z,
     /** What CAutomobile::PlaceOnRoadProperly reads: the front wheel line's y, the rear one's (negated), and
      * m_fFrontHeightAboveRoad and m_fRearHeightAboveRoad (SetupSuspensionLines, at rest). */
     roadPose:{frontY:lines.frontLeft.start.y,rearY:-lines.rearRight.start.y,frontHeight:wheelPose.frontHeight,rearHeight:wheelPose.rearHeight} as const,
@@ -303,9 +309,11 @@ export function installNativeCar(world:RAPIER.World,scene:Scene,assets:NativeCar
     /** Detached copy of a component's currently visible atomics in native frame space, for flying components. */
     cloneComponent(name:string){const frame=frames.named.get(name);if(!frame)return;frame.updateWorldMatrix(true,true);const copy=new Group();frame.traverse(o=>{if(o!==frame&&o instanceof Mesh&&o.visible&&(o.parent===frame||o.parent?.visible)){const mesh=o.clone(false);mesh.matrixAutoUpdate=false;mesh.matrix.copy(new Matrix4().copy(frame.matrixWorld).invert().multiply(o.matrixWorld));copy.add(mesh);}});return copy.children.length?{object:copy,matrixWorld:frame.matrixWorld.clone()}:undefined;},
     setViewDistance(distanceSquared:number,generationMultiplier:number){
-     requireAsset(!disposed,'Native car is disposed.');const result=lod!.update(distanceSquared,generationMultiplier);
+     requireAsset(!disposed,'Native car is disposed.');
+     // Android CAutomobile::Render (0x6afbe4) draws only the wheel atomics.
+     const hide=wheelsOnly(),result=lod!.update(distanceSquared,generationMultiplier,hide);
      // The parts are high-detail atomics: the far _vlo model draws without them.
-     for(const [part,drawn] of parts)part.root.visible=drawn.everyDetail?result.detail!=='culled':result.detail==='high';
+     for(const [part,drawn] of parts)part.root.visible=drawn.everyDetail?result.detail!=='culled':!hide&&result.detail==='high';
      return result;},
     setColors(colors:NativeCarColors){requireAsset(!disposed,'Native car is disposed.');paint!.setColors(colors);currentColors=colors;for(const part of parts.values())part.paint.setColors(colors);},
     /** Accepted pedal braking lights the rear lamps; night lights enable both front and rear slots. */

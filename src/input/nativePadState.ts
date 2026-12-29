@@ -155,6 +155,7 @@ export function updateScriptPad(
  // BCOUR reads a shoulder and Circle together, then waits for release.
  // Keep the tap on the script pad so it cannot charge a BMX hop.
  if(controls==='driving'){
+  if(pads.stinger&&input.scriptDown('DropStinger'))pad.circle=255;
   if(input.scriptDown('ThrowLeft'))pad.leftShoulder2=pad.circle=255;
   if(input.scriptDown('ThrowRight'))pad.rightShoulder2=pad.circle=255;
  }
@@ -164,6 +165,8 @@ export function updateScriptPad(
  if(input.scriptDown('MenuDown'))pad.dpadDown=255;
  if(input.scriptDown('MenuLeft'))pad.dpadLeft=255;
  if(input.scriptDown('MenuRight'))pad.dpadRight=255;
+ pads.poolQuitReleased=!afterPause&&pads.poolQuit&&input.scriptDown('PoolQuit');
+ if(pads.exportConfirmation&&input.scriptDown('ConfirmExport'))pad.cross=255;
  if(input.scriptDown('MenuSelect')||input.scriptDown('CasinoSelect'))pad.cross=255;
  // TRAINS accepts Cross or Android widget 42. Never inject the driver's accelerator key.
  if(controls==='driving'&&input.scriptDown('TrainNextStation'))pad.cross=255;

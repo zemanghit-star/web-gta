@@ -1,10 +1,13 @@
+import {capturePedRelationships,restorePedRelationships,validPedRelationships} from './relationshipCheckpoint';
 import {requireAsset} from '../assets/binary';
+import {readPathSwitches,restorePathSwitches} from './pathCheckpoint';
 import {PICKUP_SLOTS} from '../assets/pickupTypes';
-import {captureParkedCars,prepareParkedCars,restoreLegacyCombines} from './parkedCarCheckpoint';
+import {captureParkedCars,prepareParkedCars,restoreLegacyParkedRewards} from './parkedCarCheckpoint';
 import {captureVehicles,prepareVehicles} from './campaignVehicles';
 import type {ScmVehiclePool} from './ScmVehiclePool';
 import {STAT_CITY_UNLOCKED} from '../engine/ScmGameState';
 import type {ScmRuntime} from '../engine/ScmRuntime';
+import {BLIP_COORD,BLIP_CONTACT_POINT,LEGACY_RADAR_TRACES,MAX_RADAR_TRACES} from '../engine/ScmRadar';
 import {MAX_SCRIPT_OBJECTS} from '../engine/ScmObjects';
 import {NUM_SCRIPT_BRAINS} from '../engine/ScmScriptBrains';
 import {ZONE_GANG_COUNT} from '../engine/ScmZones';
@@ -52,14 +55,15 @@ function snapshot(runtime:ScmRuntime,now:number,gangWars:boolean,nextAttackMs?:n
   passed:game.missionPassedKey,age:game.missionPassedAge(now),
   floats:Array.from(game.stats.floats),ints:Array.from(game.stats.ints),brains:game.scriptBrains.brains,
   iplGroups:[...game.iplGroups].filter(([,group])=>group.requested).map(([name])=>name).sort(),
+  nodeSwitches:game.nodeSwitches.switches,pedRelationships:capturePedRelationships(runtime),
   parked:captureParkedCars(game.carGenerators,now),vehicles:vehicles&&captureVehicles(runtime,vehicles,driver),
-  objects:game.objects.checkpoint(),pickups:game.pickups.checkpoint(passedMinutes),radar:game.radar.traces,zones:game.zones.all,gangWars,nextAttackMs,
+  objects:game.objects.checkpoint(),pickups:game.pickups.checkpoint(passedMinutes),radar:game.radar.checkpoint(),zones:game.zones.all,gangWars,nextAttackMs,
   laRiots:runtime.world?.laRiotsActive?.(),
   entrances:entryExits?.checkpoint(),gangWeapons:DEFAULT_GANG_WEAPONS.map((_,i)=>gangWeapons(i))};
 }
 type Snapshot=ReturnType<typeof snapshot>;
 // Original v1 slots predate the entrance, gang and object tables.
-type LaterTables='parked'|'entrances'|'gangWeapons'|'objects'|'vehicles'|'iplGroups'|'laRiots';
+type LaterTables='pedRelationships'|'nodeSwitches'|'parked'|'entrances'|'gangWeapons'|'objects'|'vehicles'|'iplGroups'|'laRiots';
 export type CampaignCheckpoint=Omit<Snapshot,LaterTables>&Partial<Pick<Snapshot,LaterTables>>&{delivery?:LegacyDelivery};
 const int=(n:number,max=0x7fffffff,min=0)=>Number.isInteger(n)&&n>=min&&n<=max;
 const word=(n:number)=>int(n,0x7fffffff,-0x80000000);
@@ -124,7 +128,7 @@ function validate(runtime:ScmRuntime,data:CampaignCheckpoint,restoring:boolean,e
    slots.add(row.slot);vacant.add(row.handle);
   }
  }
- check(Array.isArray(data.radar)&&data.radar.length===game.radar.traces.length);
+ check(Array.isArray(data.radar)&&(data.radar.length===LEGACY_RADAR_TRACES||data.radar.length===MAX_RADAR_TRACES));
  for(const r of data.radar)check(position(r.position)&&int(r.counter,65535)&&int(r.type,8)&&
   [r.entityHandle,r.colour,r.sprite,r.blipSize,r.display,r.coordAppearance,r.appearance,r.sphereRadius].every(finite)&&
   (r.entryExit===null||word(r.entryExit))&&[r.bright,r.tracking,r.shortRange,r.friendly,r.remain,r.fade].every(v=>typeof v==='boolean'));
@@ -171,17 +175,63 @@ function validate(runtime:ScmRuntime,data:CampaignCheckpoint,restoring:boolean,e
   }
  }
  const restoreObjects=data.objects===undefined?undefined:game.objects.prepareRestore(data.objects);
+ check(data.pedRelationships===undefined||validPedRelationships(data.pedRelationships));
+ const nodeSwitches=readPathSwitches(data.nodeSwitches);
+ check(data.nodeSwitches===undefined||nodeSwitches);
  const restoreParked=data.parked===undefined?undefined:prepareParkedCars(data.parked);
- return {globals,locals,restoreEntrances,restoreObjects,restoreVehicles,restoreParked};
+ return {globals,locals,nodeSwitches,restoreEntrances,restoreObjects,restoreVehicles,restoreParked};
 }
+// CRadar::Save (Android 0x56ceb8–cef0) clears only the tracking bit
+// of non-coordinate and non-contact traces on a regular save. Retain
+// counters so a stale handle cannot clear a newly allocated blip.
+// Both callers operate on a clone, including when loading older slots.
+function prepareCampaignRadar(data:CampaignCheckpoint){
+ for(const t of data.radar)if(t.type!==BLIP_COORD&&t.type!==BLIP_CONTACT_POINT)t.tracking=false;
+}
+
 export function captureCampaign(runtime:ScmRuntime,now:number,scripted:boolean,gangWars=false,nextAttackMs?:number,entryExits?:EntryExitManager,vehicles?:ScmVehiclePool<unknown>,passedMinutes=0,driver?:Driver){
  if(!runtime.scriptArchive||runtime.game.alreadyRunningAMissionScript||runtime.missionRunning||(!scripted&&runtime.playerOnAMission()))return;
  const data=structuredClone(snapshot(runtime,now,gangWars,nextAttackMs,entryExits,vehicles,passedMinutes,driver));
  validate(runtime,data,false,entryExits,vehicles);
+ prepareCampaignRadar(data);
  return data;
 }
+// Android CGameLogic::Save (0x56c1f8) and CRestart::Save (0x56c984) keep
+// both penalties and extra locations. MAIN controls each pair with one
+// award bit. Restoring that bit alone prevents the script granting it again.
+function restorePartnerRewards(runtime:ScmRuntime,g:DataView){
+ const flags=g.getUint32(1624,true),barbara=!!(flags&(1<<23)),katie=!!(flags&(1<<24));
+ const {restart}=runtime.game;
+ if(barbara||restart.extraPolice.radius){
+  // MAIN +88700 / Android +95035
+  restart.setExtraPoliceStationRestartPoint([-1379.8427734375,2635.739501953125,54.43149948120117],barbara?1500:0,170.61940002441406);
+  runtime.world?.switchArrestPenalties?.(!barbara);
+ }
+ if(katie||restart.extraHospital.radius){
+  // MAIN +88823 / Android +95158
+  restart.setExtraHospitalRestartPoint([-2570.5107421875,1139.58154296875,54.854698181152344],katie?1500:0,160);
+  runtime.world?.switchDeathPenalties?.(!katie);
+ }
+}
+// C3dMarkers::SaveUser3dMarkers / LoadUser3dMarkers (Android 0x56f470 /
+// 0x56f410) persist five slots. MAIN owns all five through literal creates.
+// Restore the active ones from those commands, including for older slots whose
+// handles may overlap after a previous reload with an empty marker table.
+function restoreUserMarkers(runtime:ScmRuntime,g:DataView){
+ const world=runtime.world;
+ if(!world?.createUser3dMarker||!world.removeUser3dMarker)return;
+ const plane=runtime.hasNamedThread('ADPLANE'),card=runtime.hasNamedThread('KEYCARD');
+ for(let i=0;i<5;i++)world.removeUser3dMarker(i);
+ for(const [ip,flag,handle] of [[84747,3168,3180],[85052,3172,3184],[85357,3176,3188],[86787,0,3284],[86809,0,3288]]){
+  if(flag?(!plane||g.getInt32(flag,true)!==1):!card)continue;
+  const [create]=runtime.readMissionInstructions('MAIN',ip,ip+22);
+  check(create?.name==='CREATE_USER_3D_MARKER'&&create.parameters[4].value===handle);
+  const [x,y,z,colour]=create.parameters.map(p=>Number(p.value));
+  g.setInt32(handle,world.createUser3dMarker(x,y,z,colour),true);
+ }
+}
 export function restoreCampaign(runtime:ScmRuntime,saved:CampaignCheckpoint,now:number,entryExits?:EntryExitManager,vehicles?:ScmVehiclePool<unknown>){
- const data=structuredClone(saved),{globals,locals,restoreEntrances,restoreObjects,restoreVehicles,restoreParked}=validate(runtime,data,true,entryExits,vehicles),game=runtime.game;
+ const data=structuredClone(saved),{globals,locals,nodeSwitches,restoreEntrances,restoreObjects,restoreVehicles,restoreParked}=validate(runtime,data,true,entryExits,vehicles),game=runtime.game;
  const threads=runtime.replaceMainThreads(data.threads);
  runtime.scriptSpace.set(globals,8);
  // CIplStore::Load reinstates the script's active placements, including removals
@@ -195,7 +245,7 @@ export function restoreCampaign(runtime:ScmRuntime,saved:CampaignCheckpoint,now:
  // Old saves have no session clock. Restart an outstanding delay on this clock.
  if(phoneTimerRunning(g))restorePhoneTimer(g,now,data.phoneTimerAge??0);
  if(restoreParked)restoreParked(game.carGenerators,now);
- else restoreLegacyCombines(game.carGenerators,g,now);
+ else restoreLegacyParkedRewards(game.carGenerators,g,now);
  if(data.maximumWantedLevel!==undefined)game.setMaximumWantedLevel(data.maximumWantedLevel);
  else if(g.getInt32(5644,true)&&game.maximumWantedLevel<5)game.setMaximumWantedLevel(5);
  threads.forEach((t,i)=>{
@@ -206,6 +256,8 @@ export function restoreCampaign(runtime:ScmRuntime,saved:CampaignCheckpoint,now:
   new Uint8Array(t.locals.buffer,t.locals.byteOffset,t.locals.byteLength).set(locals[i]);
  });
  game.stats.floats.set(data.floats);game.stats.ints.set(data.ints);
+ restorePedRelationships(runtime,g,data.pedRelationships);
+ restorePathSwitches(runtime,nodeSwitches,game.stats.get(STAT_CITY_UNLOCKED));
  // RIOT1 enables the riots and FINALEC clears them. Older slots only
  // have the mission counter ($629), which advances at each pass.
  const riot=g.getInt32(629*4,true);
@@ -254,7 +306,8 @@ export function restoreCampaign(runtime:ScmRuntime,saved:CampaignCheckpoint,now:
   g.setInt32(IMPORT_CAR,-1,true);
  }
  game.pickups.restoreCheckpoint(data.pickups);
- game.radar.traces.splice(0,Infinity,...data.radar);
+ prepareCampaignRadar(data);
+ game.radar.restoreCheckpoint(data.radar);
  data.zones.forEach(({gangStrength,dealerStrength,popType,radarMode,noCops,races,colour},i)=>{
   Object.assign(game.zones.all[i],{gangStrength,dealerStrength,popType,radarMode,noCops,races,colour});
  });
@@ -265,6 +318,8 @@ export function restoreCampaign(runtime:ScmRuntime,saved:CampaignCheckpoint,now:
   if(g.getInt32(1519*4,true)===1)setGangWeapons(1,24,29,4);
   else if(g.getInt32(453*4,true)===3)setGangWeapons(1,22,32,0);
  }
+ restorePartnerRewards(runtime,g);
+ restoreUserMarkers(runtime,g);
  restoreEntrances?.();
  runtime.world?.setGangWarsActive?.(data.gangWars);
 }

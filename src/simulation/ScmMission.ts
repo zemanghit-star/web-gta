@@ -258,6 +258,8 @@ export interface ScmMissionWorld {
  carRecordingAssets?:ScmRecordingAssets;
  /** Suspend the browser clock until a blocking script load can be retried. */
  suspendForStreaming?(ready:Promise<void>):void;
+ /** A suspended pass must not reenter a world that has been replaced. */
+ isCurrentMission?(mission:ScmMission):boolean;
  carRecordingVehicle?(car:unknown):CarRecordingVehicle|undefined;
  followRecordedCarPath?(car:unknown,drive:RecordedPathSteering):void;
  /** The player's side of commands that name any ped:
@@ -3180,8 +3182,8 @@ export class ScmMission {
    setPedShootRate:(handle,rate)=>{this.peds.setShootingRate(handle,rate);},
    setRadioChannel:station=>{this.world.retuneRadio?.(station);},
    // SET_RADIO_TO_PLAYERS_FAVOURITE_STATION (iOS 0x1002067a8): RetuneRadio(CStats::FindMostFavoriteRadioStation()).
-   // The game's list is the radio's listening times as last copied, when saving or drawing the stats screen; the port
-   // has neither, so the times are read as they stand.
+   // The host restores saved listening times before the first station starts.
+   // Include any station changes since that save when the script asks.
    setRadioToPlayersFavouriteStation:()=>{const times=this.world.radioListenTimes?.();if(times)this.world.retuneRadio?.(findMostFavoriteRadioStation(times));},
    // GET_RADIO_CHANNEL: CAudioEngine::GetCurrentRadioStationID; gf_date steps through the stations from it.
    getRadioChannel:()=>this.world.radioStationId?.()??RADIO_OFF,
@@ -3445,7 +3447,7 @@ export class ScmMission {
    },
    vehicleExists:handle=>handle===PLAYER_VEHICLE_HANDLE?!!this.world.playerPed().vehicle:this.vehicles.exists(handle),
    // A car still being built holds the command that needs it until it is there.
-   awaitVehicle:handle=>{if(handle!==PLAYER_VEHICLE_HANDLE&&this.vehicles.exists(handle)&&!this.vehicles.settledFor(handle))throw new ScmEntityPending(`vehicle ${handle}`);},
+   awaitVehicle:handle=>{if(handle!==PLAYER_VEHICLE_HANDLE&&this.vehicles.exists(handle)&&!this.vehicles.settledFor(handle))throw this.pendingVehicle(handle);},
    // IS_CAR_DEAD (reVC's handler): no vehicle, STATUS_WRECKED, or bIsDrowning. A car still being built is not dead.
    vehicleIsDeadForScript:handle=>{
     if(handle===PLAYER_VEHICLE_HANDLE){const car=this.world.playerPed().vehicle?this.world.playerVehicleEntity?.():undefined;return car===undefined||this.world.scriptVehicleIsDead(car);}
@@ -3960,6 +3962,7 @@ export class ScmMission {
   const {runtime,header}=ScmRuntime.load(script,adapter,this.random);
   this.runtime=runtime;
   runtime.game.objects.onRemove=object=>{
+   runtime.game.radar.clearBlipForEntity(BLIP_OBJECT,object.handle);
    this.ropeHost?.forget({kind:'object',handle:object.handle});
    for(const [ped,a] of this.pedsOnObjects)if(a.object===object.handle)this.detachFromObject(ped);
    this.world.scriptObjectRemoved?.(object);
@@ -4521,6 +4524,18 @@ export class ScmMission {
   if(this.peds.forgetPopulationReference(handle,passenger))this.referencedStreetPeds.delete(handle);
  }
  private readonly lastScriptAttractor=new WeakMap<object,number>();
+ // The mobile CPed and CVehicle destructors clear all traces for that
+ // entity (0x5875bc, 0x6d8f70). A browser body can be replaced while its
+ // script handle stays alive, so retire the blips only when the pool loses it.
+ private clearLostEntityBlips(){
+  const radar=this.runtime.game.radar;
+  for(const trace of radar.traces){
+   if(!trace.tracking)continue;
+   const {type,entityHandle:h}=trace;
+   if(type===BLIP_CHAR&&h!==PLAYER_PED_HANDLE&&!this.peds.exists(h)||
+      type===BLIP_CAR&&h!==PLAYER_VEHICLE_HANDLE&&!this.vehicles.exists(h))radar.clearBlipForEntity(type,h);
+  }
+ }
  private nextStreetPedCleanup=0;
  private reclaimStreetPedReferences(nowMs:number){
   if(!this.referencedStreetPeds.size||nowMs<this.nextStreetPedCleanup)return;
@@ -5874,7 +5889,7 @@ export class ScmMission {
   if(car===undefined){
    // A new locomotive publishes its population driver with the train.
    if(handle!==PLAYER_VEHICLE_HANDLE&&this.locomotive(handle)&&!this.vehicles.settledFor(handle))
-    throw new ScmEntityPending(`vehicle ${handle}`);
+    throw this.pendingVehicle(handle);
    return -1;
   }
   const driver=this.world.scriptVehicleDriverPed?.(car);
@@ -6122,6 +6137,7 @@ export class ScmMission {
    }
   }
   const at:ScriptVehiclePlacement={x,y,z:z+baseOffset};
+  if(car!==undefined)at.moveOnly=true;
   if(placement==='car')at.placeOnRoad=true;
   if(groundPending)at.ground={lookup:groundPending,baseOffset,rejoinRoads};
   if(playerHeading!==undefined)this.world.placeScriptVehicle(car,at,playerHeading);
@@ -6146,10 +6162,14 @@ export class ScmMission {
   const car=this.liveVehicle(handle) as Partial<TowVehicle>;
   return typeof car.setTowLink==='function'?car as TowVehicle:undefined;
  }
+ private pendingVehicle(handle:number){
+  const ready=this.world.suspendForStreaming&&this.runtime.currentThread?this.vehicles.whenSettled(handle):undefined;
+  return new ScmEntityPending(`vehicle ${handle}`,ready);
+ }
  private liveVehicle(handle:number){
   // The player's own car is not one the script made: the host hands it over while the player drives it.
   const car=handle===PLAYER_VEHICLE_HANDLE?this.world.playerVehicleEntity?.():this.vehicles.entity(handle);
-  if(!car&&handle!==PLAYER_VEHICLE_HANDLE&&this.vehicles.exists(handle)&&!this.vehicles.settledFor(handle))throw new ScmEntityPending(`vehicle ${handle}`);
+  if(!car&&handle!==PLAYER_VEHICLE_HANDLE&&this.vehicles.exists(handle)&&!this.vehicles.settledFor(handle))throw this.pendingVehicle(handle);
   if(!car)throw new UnsupportedScmCommand(-1,0,'A_VEHICLE_THE_BROWSER_DOES_NOT_HOLD',`vehicle ${handle}`);
   return car;
  }
@@ -6538,7 +6558,7 @@ export class ScmMission {
   * liveVehicle does, rather than reading the car as one it cannot board. */
  private awaitTaskVehicles(tasks:readonly ScmScriptedTask[]){
   for(const task of tasks)for(const handle of ['vehicle' in task?task.vehicle:-1,'targetVehicle' in task?task.targetVehicle:-1])
-   if(handle>0&&handle!==PLAYER_VEHICLE_HANDLE&&!this.vehicles.entity(handle)&&this.vehicles.exists(handle)&&!this.vehicles.settledFor(handle))throw new ScmEntityPending(`vehicle ${handle}`);
+   if(handle>0&&handle!==PLAYER_VEHICLE_HANDLE&&!this.vehicles.entity(handle)&&this.vehicles.exists(handle)&&!this.vehicles.settledFor(handle))throw this.pendingVehicle(handle);
  }
  private pedDoor(handle:number){
   return handle===PLAYER_PED_HANDLE?this.world.playerEntryExit?.():this.peds.entryExitOf(handle);
@@ -6565,7 +6585,7 @@ export class ScmMission {
  private livePed(handle:number){
   const ped=this.peds.entity(handle);
   // A ped still being built is waited for; one whose making failed, or a handle naming none, is not there to ask.
-  if(!ped&&this.peds.exists(handle)&&!this.peds.settledFor(handle))throw new ScmEntityPending(`ped ${handle}`);
+  if(!ped&&this.peds.exists(handle)&&!this.peds.settledFor(handle))throw new ScmEntityPending(`ped ${handle}`,this.world.suspendForStreaming&&this.runtime.currentThread?this.peds.whenSettled(handle):undefined);
   if(!ped)throw new UnsupportedScmCommand(-1,0,'A_PED_THE_BROWSER_DOES_NOT_HOLD',`ped ${handle}`);
   return ped;
  }
@@ -7287,7 +7307,8 @@ export class ScmMission {
   const streetHeight=player.z+(mapOffset?.z??0);
   const hud=(i:number)=>{const [r,g,b]=HUD_COLOURS[i];return `rgb(${r},${g},${b})`;};
   for(const trace of this.runtime.game.radar.traces){
-   if(trace.type===BLIP_NONE||!(trace.display&BLIP_DISPLAY_BLIPONLY))continue;
+   // CRadar::DrawBlips (Android 0x5190d4) skips retired traces before resolving their entity.
+   if(!trace.tracking||trace.type===BLIP_NONE||!(trace.display&BLIP_DISPLAY_BLIPONLY))continue;
    if(trace.type===BLIP_CONTACT_POINT&&onMission)continue;
    let at=this.blipPosition(trace);if(!at)continue;
    const entity=trace.type===BLIP_CAR||trace.type===BLIP_CHAR||trace.type===BLIP_OBJECT||trace.type===BLIP_SPOTLIGHT;
@@ -7323,7 +7344,7 @@ export class ScmMission {
    // Coordinate blips take a static colour by appearance instead of the friendly flag.
    const colour=zoom?.height==='level'? `rgb(${radarTraceRgb(trace.colour,trace.bright,trace.friendly)})`
     :entity?radarTraceColour(trace.colour,trace.bright,trace.friendly)
-    :trace.appearance===BLIP_FLAG_THREAT?hud(HUD_COLOUR_BLUE):trace.appearance===BLIP_FLAG_UNK?hud(HUD_COLOUR_RED):radarTraceColour(trace.colour,trace.bright,false);
+    :trace.coordAppearance===BLIP_FLAG_THREAT?hud(HUD_COLOUR_BLUE):trace.coordAppearance===BLIP_FLAG_UNK?hud(HUD_COLOUR_RED):radarTraceColour(trace.colour,trace.bright,false);
    blips.push({x:at.x,z:-at.y,sprite:trace.sprite||undefined,colour,size:trace.blipSize,dz:at.z-player.z,waitingRider,zoom,
     street:mapOffset?{x:street.x,z:-street.y,dz:street.z-streetHeight}:undefined,
     shortRange:trace.shortRange,fade:trace.fade,friendly:entity&&trace.friendly});
@@ -7335,7 +7356,7 @@ export class ScmMission {
  trafficCarDensity(){return this.runtime.game.carDensityMultiplier;}
  /* CRadar::Draw3dMarkers (0x585BF0), which CHud::Draw runs while the HUD draws 3D markers and the screen is not
   * widescreen: every tracked blip shown as a marker places one. An entity's cone floats above it in the blip's colour
-  * (a car's 2 above its box top raised a fifth, two thirds for the Nevada; a ped's 2.7 above it; an object's or
+  * (2 plus 1.2 times a car's box top, 0.6 for the Nevada; a ped's 2.7 above it; an object's or
   * pickup's 1.8 above its top, or 1.6 indoors). A contact point off a mission is the red cylinder at its point. The
   * handle is the trace index with its counter in the high word. */
  radarMarkers(indoors:boolean){
@@ -7349,13 +7370,17 @@ export class ScmMission {
    if(trace.type===BLIP_CAR){
     if(!this.vehicles.exists(trace.entityHandle))return;
     const car=this.vehicles.entity(trace.entityHandle),top=car===undefined?0:this.world.scriptVehicleBoxTop?.(car)??0;
-    cone(this.vehicles.positionOf(trace.entityHandle),top*(this.vehicles.modelOf(trace.entityHandle)===MODEL_NEVADA?5/3:6/5)+2,2);
+    // Draw3dMarkers (Android 0x51cb48–b8) halves the lift for the Nevada.
+    cone(this.vehicles.positionOf(trace.entityHandle),top*(this.vehicles.modelOf(trace.entityHandle)===MODEL_NEVADA ? .6 : 1.2)+2,2);
    }else if(trace.type===BLIP_CHAR){
     const at=this.blipPosition(trace);if(at)cone(at,2.7,1.2);
    }else if(trace.type===BLIP_OBJECT||trace.type===BLIP_PICKUP){
     // The browser does not know an object's box top before it has streamed; its origin stands in.
     const at=this.blipPosition(trace);if(at)cone(at,(trace.type===BLIP_PICKUP?2:0)+(indoors?1.6:1.8),.8);
    }else if(trace.type===BLIP_CONTACT_POINT&&!onMission){
+    // A contact linked to an entry exit is only marked indoors. Unlinked
+    // contacts are only marked outdoors (Android 0x51c9c4–f0).
+    if((trace.entryExit!==null)!==indoors)return;
     out.push({id,kind:'cylinder',position:[trace.position.x,trace.position.y,trace.position.z],size:2,colour:[255,0,0]});
    }
   });
@@ -7487,8 +7512,8 @@ export class ScmMission {
   for(const [index,generator] of this.runtime.game.carGenerators.generators.entries()){
    if(!generator.used)continue;
    out.push({id:`script:${index}`,source:'script',sourceIndex:index,
-    // The record keeps the angle packed to a byte (CCarGenerator::Setup); the fleet reads IPL radians.
-    position:generator.position,angle:generator.angle*Math.PI*2/256,modelId:generator.modelId,
+    // DoInternalProcessing (Android 0x6c3638) expands the unsigned heading byte once.
+    position:generator.position,angle:Math.fround((generator.angle&255)*Math.fround(Math.PI/128)),modelId:generator.modelId,
     // DoInternalProcessing's decrement compares the unsigned count with a signed -1 and so never runs.
     generateCount:()=>generator.generateCount,timing:generator,alreadyOwned:()=>generator.playerHasAlreadyOwnedCar,
     // CSpecialPlateHandler::Find retrieves the text from CREATE_CAR_GENERATOR_WITH_PLATE.
@@ -7841,7 +7866,7 @@ export class ScmMission {
    if(ped!==undefined)this.world.setScriptPedAttachmentMatrix?.(ped,a.matrix,a.velocity);
   }
  }
- step(nowMs:number,timeStepMs:number){
+ step(nowMs:number,timeStepMs:number):void|Promise<void>{
   const previousMs=this.clockMs;this.clockMs=nowMs;if(timeStepMs>0)this.frameMs=timeStepMs;
   this.clearFrameDrawing();
   if(this.stopped)return;
@@ -7852,9 +7877,27 @@ export class ScmMission {
   // CPad::Update for pad 0 before the scripts run: a PRINT of WUZ1_DA or GAR2_10 (iOS) clears DisablePlayerControls,
   // the script's player-safe bit with it; the CPlayerInfo half of MakePlayerSafe is left as it was.
   {const pads=this.runtime.game.pads;if(pads.releaseControls[0]){pads.releaseControls[0]=false;pads.setPlayerSafe(0,false);this.playerControl=true;}}
+  const previousFailures=this.gaveUp.length;
   try{
-   const previousFailures=this.gaveUp.length;
-   this.serviceCutscene();this.processScriptAttractorActions();this.runtime.process(Math.trunc(nowMs)>>>0,timeStepMs);
+   this.serviceCutscene();this.processScriptAttractorActions();
+   const pending=this.runtime.process(Math.trunc(nowMs)>>>0,timeStepMs,undefined,this.canResumePass);
+   if(pending){
+    const ready=pending.then(()=>{
+     if(this.canResumePass())this.finishStep(nowMs,timeStepMs,previousMs,previousFailures);
+    }).catch(error=>{if(this.canResumePass())this.failStep(error,timeStepMs);});
+    this.world.suspendForStreaming!(ready);
+    return ready;
+   }
+   this.finishStep(nowMs,timeStepMs,previousMs,previousFailures);
+  }catch(error){this.failStep(error,timeStepMs);}
+ }
+ private readonly canResumePass=()=>!this.stopped&&this.world.isCurrentMission?.(this)!==false;
+ private failStep(error:unknown,timeStepMs:number){
+  if(error instanceof UnsupportedScmCommand)this.stopped={command:error.command,offset:error.offset,detail:error.message};
+  else this.stopped={command:'error',offset:-1,detail:String(error)};
+  if(this.fade===this.ownFade)this.ownFade.process(timeStepMs/1000);
+ }
+ private finishStep(nowMs:number,timeStepMs:number,previousMs:number,previousFailures:number){
    this.removeUnclaimedCarRiders();
    this.world.clearScriptPedEvents?.();this.seatedPedEvents.clear();
    if(this.handBackPending||this.gaveUp.length>previousFailures&&this.runtime.headName===undefined)this.handBack(nowMs);
@@ -7867,13 +7910,10 @@ export class ScmMission {
    if(this.facialTalk.size)this.trimFacialTalk();
    this.processTaskRecords();
    this.reclaimStreetPedReferences(nowMs);
+   this.clearLostEntityBlips();
    const game=this.runtime.game;game.onscreenTimer.process(this.globals,timeStepMs,game.widescreenOn,()=>this.world.frontendAudioEvent?.(33));
    // CAudioEngine::Service after the frame: the beat track's status moves on.
-   game.cutsceneTrack.service(timeStepMs);}
-  catch(error){
-   if(error instanceof UnsupportedScmCommand)this.stopped={command:error.command,offset:error.offset,detail:error.message};
-   else this.stopped={command:'error',offset:-1,detail:String(error)};
-  }
+   game.cutsceneTrack.service(timeStepMs);
   if(this.fade===this.ownFade)this.ownFade.process(timeStepMs/1000);
  }
  /** A mission that gives up on a command the port lacks never reaches its own ending, which is what would hand the

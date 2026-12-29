@@ -92,9 +92,8 @@ test('teleporting CJ on a frozen BMX then deleting it in the same script step ke
   const vehicleLift=w.vehiclePosition(h).z-before.z;
   w.setPedCoordinates(1,destination.x,destination.y,destination.z);
   const bike=m.vehicles.entity(h),body={...bike.body.translation()},seated=w.pedPosition(1);
-  // The BMX frame ends above both solid tyres. Measure the clearance independently
-  // of the offset selected by the coordinate command, before the solver can lift it.
-  const clearance=Math.max(...bike.wheelSupports.map((wheel:any)=>wheel.radius-wheel.center.z));
+  // Android BMX front axle Z -0.238776, tyre radius 0.27 and suspension droop 0.10.
+  const clearance=.608776;
   w.deleteVehicle(h);
   return{before,body,clearance,vehicleLift,seated,after:w.pedPosition(1),ride:w.pedVehicle(1)};
  },{h,destination});
@@ -272,7 +271,7 @@ for(const owner of ['car','ped','previous ride'] as const){
    if(previous!==undefined){
     const old=m.vehicles.entity(previous);
     while(old.settleSpawnGround&&performance.now()<deadline)await new Promise(requestAnimationFrame);
-    previousBase=old.car.body.translation().y+old.nativeBody.boundsMin.z;
+    previousBase=old.car.body.translation().y-old.scriptBaseOffset;
    }
    return {held,stillHeld:g.sceneForProfiling().terrainPause,seated:w.pedVehicle(1)===handle,floorBefore,
     floor:g.groundAt(x,-y,1000),initial,released,player,previousBase,
@@ -323,11 +322,16 @@ test('seated characters move loaded and pending vehicles to the floor in a newly
   return cases.map(({vehicle,ped,x,y})=>{
    const v=m.vehicles.entity(vehicle);
    w.freezeVehiclePosition(vehicle,true);
-   return {pose:m.vehicles.positionOf(vehicle),floor:g.groundAt(x,-y,1000),offset:v.baseOffset??-(v.nativeBody?.boundsMin.z??v.assets.collision.bounds.min[2]),
+   // Android PCJ-600 wheel Z -0.179502 + suspension lower limit -0.16 - radius 0.335.
+   // Landstalker: wheel Z -0.612111 + lower limit -0.14 - radius 0.384.
+   const offset=v.modelId===461 ? .674502 : 1.136111;
+   return {pose:m.vehicles.positionOf(vehicle),floor:g.groundAt(x,-y,1000),offset,model:v.modelId,held:v.frozen&&v.car.body.isKinematic(),
     waiting:w.vehicleIsWaitingForWorldCollision(vehicle),ride:w.pedVehicle(ped)};
   });
  },cases);
- for(const [i,{pose,floor,offset,waiting,ride}] of initial.entries()){
+ expect(initial.map(({model})=>model)).toEqual([400,461]);
+ for(const [i,{pose,floor,offset,waiting,ride,held}] of initial.entries()){
+  expect(held).toBe(true);
   expect(floor).toBeNull();expect(waiting).toBe(true);expect(ride).toBe(cases[i].vehicle);
   expect(pose.x).toBeCloseTo(cases[i].x,2);expect(pose.z).toBeCloseTo(20+offset,3);
  }
@@ -339,9 +343,13 @@ test('seated characters move loaded and pending vehicles to the floor in a newly
  {timeout:15000}).toBe(true);
  const after=await page.evaluate(cases=>{
   const m=(window as any).__game.missionForProfiling(),w=m.runtime.world;
-  return cases.map(({vehicle,ped})=>({ride:w.pedVehicle(ped),heading:w.vehicleHeading(vehicle)}));
+  return cases.map(({vehicle,ped})=>{
+   const v=m.vehicles.entity(vehicle);
+   return {ride:w.pedVehicle(ped),heading:w.vehicleHeading(vehicle),held:v.frozen&&v.car.body.isKinematic()};
+  });
  },cases);
  expect(after.map(({ride})=>ride)).toEqual(cases.map(({vehicle})=>vehicle));
+ expect(after.every(({held})=>held)).toBe(true);
  expect(after[1].heading).toBeCloseTo(90,2);
 });
 
@@ -386,7 +394,7 @@ test('vehicle coordinate opcodes settle at the loaded floor and apply the model 
   const deadline=performance.now()+30000;
   while(g.sceneForProfiling().terrainPause&&performance.now()<deadline)await new Promise(requestAnimationFrame);
   return {held,stillHeld:g.sceneForProfiling().terrainPause,initial,release:g.sim.player.position.y,ride:w.pedVehicle(1),
-   base:-m.vehicles.entity(ride).nativeBody.boundsMin.z,heading:w.vehicleHeading(ride),
+   base:m.vehicles.entity(ride).scriptBaseOffset,heading:w.vehicleHeading(ride),
    overrides:g.state().following.supportOverrides-before};
  },{placements,superseded});
  expect(trace).toMatchObject({held:true,stillHeld:false,ride:vehicles[1],overrides:0});

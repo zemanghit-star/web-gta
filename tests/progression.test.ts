@@ -1,6 +1,7 @@
 import {beforeAll,expect,test} from 'vitest';
 import RAPIER from '@dimforge/rapier3d-compat';
 import {GARAGE_DOOR_OPEN,GARAGE_DOOR_CLOSING,GARAGE_DOOR_OPENING} from '../src/engine/ScmGarages';
+import {NativeCheats} from '../src/simulation/nativeCheats';
 import {Progression} from '../src/simulation/Progression';
 import {Simulation} from '../src/simulation/Simulation';
 import {WeaponInventory} from '../src/weapons/Inventory';
@@ -344,7 +345,7 @@ test('a Drive-Thru checkpoint captures the original campaign counters and restor
  const stats=runtime.game.stats;
  stats.set(STAT_MISSIONS_PASSED,5);stats.set(STAT_PROGRESS_MADE,5);stats.set(STAT_RESPECT_MISSION,17);
  const checkpoint=captureIntroCheckpoint(runtime,true);
- expect(checkpoint).toEqual({stage:5,tutorial:3,passes:5,progress:5,respect:17});
+ expect(checkpoint).toEqual({stage:5,tutorial:3,passes:5,progress:5,respect:17,nodeSwitches:[]});
  const {runtime:loaded}=ScmRuntime.load(file);
  loaded.game.zones.load(['GAN1','GAN2']);
  restoreIntroCheckpoint(loaded,checkpoint!);
@@ -366,7 +367,7 @@ test('an OG Loc checkpoint retains independent contact progress and rejects unsu
  const stats=runtime.game.stats;
  stats.set(STAT_MISSIONS_PASSED,7);stats.set(STAT_PROGRESS_MADE,7);stats.set(STAT_RESPECT_MISSION,26);
  const checkpoint=captureIntroCheckpoint(runtime,true);
- expect(checkpoint).toEqual({stage:6,smoke:1,tutorial:3,passes:7,progress:7,respect:26});
+ expect(checkpoint).toEqual({stage:6,smoke:1,tutorial:3,passes:7,progress:7,respect:26,nodeSwitches:[]});
  const {runtime:loaded}=ScmRuntime.load(file);
  restoreIntroCheckpoint(loaded,checkpoint!);
  const restored=new DataView(loaded.scriptSpace.buffer);
@@ -374,7 +375,7 @@ test('an OG Loc checkpoint retains independent contact progress and rejects unsu
  for(const [id,value] of [[452,5],[454,2],[455,1]])globals.setInt32(id*4,value,true);
  stats.set(STAT_MISSIONS_PASSED,10);stats.set(STAT_PROGRESS_MADE,10);stats.set(STAT_RESPECT_MISSION,38);
  const branched=captureIntroCheckpoint(runtime,true);
- expect(branched).toEqual({stage:7,smoke:2,loc:1,tutorial:3,passes:10,progress:10,respect:38});
+ expect(branched).toEqual({stage:7,smoke:2,loc:1,tutorial:3,passes:10,progress:10,respect:38,nodeSwitches:[]});
  const {runtime:branchLoad}=ScmRuntime.load(file);
  restoreIntroCheckpoint(branchLoad,branched!);
  const branchGlobals=new DataView(branchLoad.scriptSpace.buffer);
@@ -383,7 +384,7 @@ test('an OG Loc checkpoint retains independent contact progress and rejects unsu
  expect(captureIntroCheckpoint(runtime,true)).toBeUndefined();
  stats.set(STAT_MISSIONS_PASSED,11);stats.set(STAT_PROGRESS_MADE,11);stats.set(STAT_RESPECT_MISSION,41);
  const afterBurglary=captureIntroCheckpoint(runtime,true);
- expect(afterBurglary).toEqual({stage:7,ryder:1,smoke:2,loc:1,tutorial:3,passes:11,progress:11,respect:41});
+ expect(afterBurglary).toEqual({stage:7,ryder:1,smoke:2,loc:1,tutorial:3,passes:11,progress:11,respect:41,nodeSwitches:[]});
  const {runtime:burglaryLoad}=ScmRuntime.load(file);
  restoreIntroCheckpoint(burglaryLoad,afterBurglary!);
  const burglaryGlobals=new DataView(burglaryLoad.scriptSpace.buffer);
@@ -406,7 +407,7 @@ test('an OG Loc checkpoint retains independent contact progress and rejects unsu
  globals.setInt32(454*4,4,true);
  stats.set(STAT_MISSIONS_PASSED,12);stats.set(STAT_PROGRESS_MADE,12);stats.set(STAT_RESPECT_MISSION,53);
  const afterSmoke=captureIntroCheckpoint(runtime,true);
- expect(afterSmoke).toEqual({stage:7,smoke:4,loc:1,tutorial:3,passes:12,progress:12,respect:53});
+ expect(afterSmoke).toEqual({stage:7,smoke:4,loc:1,tutorial:3,passes:12,progress:12,respect:53,nodeSwitches:[]});
  const {runtime:smokeLoad}=ScmRuntime.load(file);
  restoreIntroCheckpoint(smokeLoad,afterSmoke!);
  expect(smokeLoad.active.some(({thread})=>thread.ip===63471)).toBe(false);
@@ -974,14 +975,14 @@ test('legacy and malformed calendars do not invalidate the rest of a checkpoint'
  }finally{sim.dispose();}
 });
 
-test('wheel records and garage spending survive reload, but the last run is never replayed',()=>{
+test('vehicle travel, wheel records and garage spending survive reload, but the last run is never replayed',()=>{
  const sim=new Simulation();
  try{
   let raw='';
   const storage={getItem:()=>raw||null,setItem:(_:string,v:string)=>{raw=v;}};
   const first=new Progression(new WeaponInventory(),sim,storage),game=new ScmGameState();
   first.bindHistoryStats(game.stats);
-  const ids=[10,11,12,17,18,19,16,138],values=[58.25,17.5,32.75,7,3,4,200,3];
+  const ids=[3,26,173,4,5,6,7,8,9,27,169,10,11,12,17,18,19,16,138],values=[12.25,5.5,78,1.5,2,3,4.75,99.5,100,13,156,58.25,17.5,32.75,7,3,4,200,3];
   ids.forEach((id,i)=>game.stats.set(id,values[i]));
   expect(first.save()).toBe(true);
   const second=new Progression(new WeaponInventory(),sim,storage),loaded=new ScmGameState();
@@ -992,6 +993,10 @@ test('wheel records and garage spending survive reload, but the last run is neve
   loaded.stats.setNewRecord(11,28.25);
   expect(second.save()).toBe(true);
   expect(JSON.parse(raw).vehicleStats).toMatchObject({10:58.25,11:28.25});
+  loaded.stats.set(169,16_777_217);
+  second.bindHistoryStats(loaded.stats);
+  expect(second.save()).toBe(true);
+  expect(JSON.parse(raw).vehicleStats[169]).toBe(16_777_217);
  }finally{sim.dispose();}
 });
 
@@ -999,12 +1004,12 @@ test('a legacy jump list restores its totals once and invalid vehicle records st
  const sim=new Simulation();
  try{
   const raw=JSON.stringify({version:1,stuntJumpsFound:['jump:212669','jump:212669','jump:212720','garbage'],
-   stuntJumpsDone:['jump:212669'],vehicleStats:{10:1.25,11:-1,12:1e100,17:'7',138:3.5,147:27}});
+   stuntJumpsDone:['jump:212669'],vehicleStats:{9:-3,169:8.75,10:1.25,11:-1,12:1e100,17:'7',138:3.5,147:27}});
   const progress=new Progression(new WeaponInventory(),sim,{getItem:()=>raw,setItem:()=>{}});
   const game=new ScmGameState();
   progress.bindHistoryStats(game.stats);
   progress.bindHistoryStats(game.stats);
-  expect([144,145,10,11,12,17,138,147].map(id=>game.stats.get(id))).toEqual([2,1,1.25,0,0,0,0,0]);
+  expect([144,145,9,169,10,11,12,17,138,147].map(id=>game.stats.get(id))).toEqual([2,1,0,0,1.25,0,0,0,0,0]);
  }finally{sim.dispose();}
 });
 
@@ -1087,5 +1092,187 @@ test('weapon practice uses the shipped rates during startup and sends notices on
   expect(p.hit(28)).toBeUndefined();
   expect(inv.practice.get(28)).toBe(1000);
   expect(p.hit(32)).toBeUndefined();
+ }finally{sim.dispose();}
+});
+
+test('Paramedic remembers its level and patients after a background save and awards progress only once',()=>{
+ const sim=new Simulation();
+ try{
+  let raw:string|null=null;
+  const storage={getItem:()=>raw,setItem:(_:string,value:string)=>{raw=value;}};
+  const fresh=()=>new Progression(new WeaponInventory(),sim,storage);
+  const file=new Uint8Array(readFileSync('public/play/world/files/scripts/main.scm'));
+  const load=()=>{
+   const progress=fresh(),{runtime}=ScmRuntime.load(file,{forceBigMessageAndCounter(){},fade(){}});
+   const {game,scriptSpace}=runtime,globals=new DataView(scriptSpace.buffer,scriptSpace.byteOffset,scriptSpace.byteLength),stats=game.stats;
+   progress.bindBodyStats(stats);progress.bindScriptProgress(runtime);
+   runtime.loadAndLaunchMission(122);
+   const t=runtime.active[0].thread;
+   // Run the real AMBULAN level record and reward code, ending at its RETURN.
+   scriptSpace.set([1,0,4,0],t.base+13143);
+   const finish=()=>{
+    globals.setInt32(32844,12,true);
+    stats.increment(151,78);
+    t.ip=t.base+13004;t.run(0,50);
+    expect(t.ip).toBe(t.base+13147);
+    return game.money;
+   };
+   const cleanup=()=>{
+    scriptSpace.set([1,0,4,0],t.base+13991);
+    t.ip=t.base+13952;t.run(1,50);
+    expect(t.ip).toBe(t.base+13995);
+    return runtime.active.some(s=>s.thread.ip===98052);
+   };
+   const record=()=>[globals.getInt32(5948,true),stats.get(151),stats.get(158),stats.get(24)];
+   const credit=()=>[stats.get(STAT_PROGRESS_MADE),stats.get(STAT_MISSIONS_PASSED)];
+   return {progress,record,credit,finish,cleanup,stats,globals};
+  };
+  const partial=load();
+  partial.stats.set(151,10);partial.stats.set(158,4);
+  expect(partial.progress.save()).toBe(true);
+  const resumed=load();
+  expect(resumed.record()).toEqual([0,10,4,569]);
+  raw=null;
+  const a=load();
+  expect(a.finish()).toBe(5000);
+  expect(a.record()).toEqual([1,78,12,1000]);expect(a.credit()).toEqual([1,1]);
+  expect(a.progress.save()).toBe(true);
+  expect(load().record()).toEqual([2,78,12,1000]);
+  expect(a.cleanup()).toBe(true);
+  expect(a.record()).toEqual([2,78,12,1000]);
+  expect(a.progress.save()).toBe(true);
+  expect(fresh().save()).toBe(true);
+  const b=load();
+  expect(b.record()).toEqual(a.record());
+  const before=b.credit();
+  expect(b.finish()).toBe(5000);
+  expect(b.cleanup()).toBe(false);
+  expect(b.record()).toEqual([2,156,12,1000]);expect(b.credit()).toEqual(before);
+  // A campaign checkpoint restores its own script globals and integer stats after binding.
+  b.globals.setInt32(5948,0,true);b.stats.ints.set(resumed.stats.ints);
+  expect(b.progress.save()).toBe(true);
+  expect(load().record()).toEqual([0,10,4,1000]);
+  raw=JSON.stringify({version:1,paramedicCompleted:1,livesSaved:-1,highestParamedicLevel:13});
+  expect(load().record()).toEqual([0,0,0,569]);
+ }finally{sim.dispose();}
+});
+
+test('cash display rolls in both directions at the Android thresholds without spending money',()=>{
+ const sim=new Simulation();
+ try{
+  for(const [gap,step] of [[0,0],[1,1],[50,1],[51,42],[1000,42],[1001,123],[10000,123],[10001,1234],[100000,1234],[100001,12345]]){
+   for(const sign of [1,-1]){
+    sim.money=sign*gap;sim.displayMoney=0;
+    sim.stepMoneyDisplay();
+    expect(sim.money).toBe(sign*gap);
+    expect(sim.displayMoney).toBe(gap?sign*step:0);
+   }
+  }
+  sim.money=1000000100;sim.displayMoney=999999998;
+  sim.stepMoneyDisplay();
+  expect(sim.money).toBe(999999999);
+  expect(sim.displayMoney).toBe(999999999);
+ }finally{sim.dispose();}
+});
+
+test('an older balance loads immediately and a halfway display survives a new manual save',()=>{
+ const sim=new Simulation();let raw=JSON.stringify({version:1,money:1000});
+ const storage={getItem:()=>raw,setItem:(_:string,v:string)=>{raw=v;}};
+ try{
+  const p=new Progression(new WeaponInventory(),sim,storage);
+  expect(sim.displayMoney).toBe(1000);
+  sim.money=0;sim.stepMoneyDisplay();
+  expect(p.save()).toBe(true);
+  expect(JSON.parse(raw)).toMatchObject({money:0,displayMoney:958});
+  sim.displayMoney=sim.money=111;
+  new Progression(new WeaponInventory(),sim,storage);
+  expect(sim.displayMoney).toBe(958);expect(sim.money).toBe(0);
+  raw=JSON.stringify({version:1,money:-5,displayMoney:1.2});
+  new Progression(new WeaponInventory(),sim,storage);
+  expect(sim.displayMoney).toBe(-5);
+ }finally{sim.dispose();}
+});
+
+test('Firefighter keeps records through background saves without awarding fireproof progress twice',()=>{
+ const sim=new Simulation();
+ try{
+  let raw:string|null=null;
+  const storage={getItem:()=>raw,setItem:(_:string,value:string)=>{raw=value;}};
+  const fresh=()=>new Progression(new WeaponInventory(),sim,storage);
+  const file=new Uint8Array(readFileSync('public/play/world/files/scripts/main.scm'));
+  const load=()=>{
+   const progress=fresh(),{runtime}=ScmRuntime.load(file,{forceBigMessageAndCounter(){},fade(){}});
+   const {game,scriptSpace}=runtime,globals=new DataView(scriptSpace.buffer,scriptSpace.byteOffset,scriptSpace.byteLength),stats=game.stats;
+   progress.bindScriptProgress(runtime);
+   runtime.loadAndLaunchMission(123);
+   const t=runtime.active[0].thread;
+   const run=(at:number,end:number)=>{
+    scriptSpace.set([1,0,4,0],t.base+end);
+    t.ip=t.base+at;t.run(0,60);
+    expect(t.ip).toBe(t.base+end+4);
+   };
+   // FIRETRU records the level, awards fireproof once, then starts BACKON during cleanup.
+   const finish=()=>{
+    globals.setInt32(32852,12,true);stats.increment(153,78);
+    run(10158,10374);
+    expect(game.money).toBe(13450);
+   };
+   const record=()=>[globals.getInt32(5956,true),stats.get(153),stats.get(159),game.playerInfo.fireProof];
+   const credit=()=>[stats.get(STAT_PROGRESS_MADE),stats.get(STAT_MISSIONS_PASSED)];
+   return {progress,record,credit,finish,cleanup:()=>run(11342,11392),stats,globals};
+  };
+  const partial=load();
+  partial.stats.set(153,6);partial.stats.set(159,3);
+  expect(partial.progress.save()).toBe(true);
+  expect(load().record()).toEqual([0,6,3,false]);
+  raw=null;
+  const a=load();a.finish();
+  expect(a.record()).toEqual([1,78,12,true]);expect(a.credit()).toEqual([1,1]);
+  expect(a.progress.save()).toBe(true);expect(load().record()).toEqual([2,78,12,true]);
+  a.cleanup();expect(a.record()).toEqual([2,78,12,true]);
+  expect(a.progress.save()).toBe(true);expect(fresh().save()).toBe(true);
+  const b=load();expect(b.record()).toEqual(a.record());
+  const before=b.credit();b.finish();b.cleanup();
+  expect(b.record()).toEqual([2,156,12,true]);expect(b.credit()).toEqual(before);
+  raw=JSON.stringify({version:1,rewards:{fireProof:true}});
+  const legacy=load();
+  expect(legacy.record()).toEqual([2,0,12,true]);
+  const earned=legacy.credit();legacy.finish();expect(legacy.credit()).toEqual(earned);
+  raw=JSON.stringify({version:1,firefighterCompleted:1,firesExtinguished:-1,highestFirefighterLevel:13});
+  expect(load().record()).toEqual([0,0,0,false]);
+ }finally{sim.dispose();}
+});
+
+test('a save keeps cheat history without restoring active codes or a partial input',()=>{
+ const sim=new Simulation();
+ try{
+  let raw='';
+  const storage={getItem:()=>raw||null,setItem:(_:string,v:string)=>{raw=v;}};
+  const progress=()=>new Progression(new WeaponInventory(),sim,storage);
+  const load=()=>{
+   const p=progress(),game=new ScmGameState(),cheats=new NativeCheats();
+   p.bindCheatHistory(game.stats,cheats);
+   return {p,game,cheats};
+  };
+  const a=load();
+  for(const key of 'AEZAKMIHESOYAMJUMP')a.cheats.add(key);
+  a.cheats.enable('neverWanted');
+  expect([a.game.stats.get(137),a.cheats.hasCheated]).toEqual([2,true]);
+  expect(a.p.save()).toBe(true);
+  expect(JSON.parse(raw).cheatHistory).toEqual({timesCheated:2,hasCheated:true});
+  expect(progress().save()).toBe(true); // before the script binding is installed
+  const b=load();
+  expect([b.game.stats.get(137),b.cheats.hasCheated]).toEqual([2,true]);
+  expect(b.cheats.isActive('neverWanted')).toBe(false);
+  for(const key of 'JET')expect(b.cheats.add(key)).toBeUndefined();
+  b.cheats.reset();
+  expect(b.p.save()).toBe(true);
+  const c=load();
+  expect([c.game.stats.get(137),c.cheats.hasCheated]).toEqual([2,false]);
+  for(const history of [undefined,{timesCheated:-1,hasCheated:true},{timesCheated:1,hasCheated:1}]){
+   raw=JSON.stringify({version:1,cheatHistory:history});
+   const d=load();
+   expect([d.game.stats.get(137),d.cheats.hasCheated]).toEqual([0,false]);
+  }
  }finally{sim.dispose();}
 });

@@ -15,7 +15,7 @@ test('typed cheat codes apply their effects',async({page})=>{
  // CHEAT1 in the help box, and STAT_TIMES_CHEATED is the count.
  await expect(page.locator('.help-box')).toHaveText('Cheat activated');
  await expect.poll(()=>page.evaluate(()=>(window as any).__game.missionForProfiling()?.runtime.game.stats.get(137)),{timeout:30000}).toBe(1);
- const paid=await state();expect(paid.player.armour).toBe(100);expect(paid.player.health).toBe(100);
+ const paid=await state();expect(paid.player.armour).toBe(100);expect(paid.player.health).toBe(125);
  expect(paid.money-money).toBe(250000);
  await page.keyboard.type('AEZAKMI',{delay:30});await page.keyboard.type('OSRBLHH',{delay:30});
  await expect.poll(async()=>(await state()).cheats.times).toBe(3);
@@ -83,4 +83,72 @@ test('smash n boom blows up the car the player rams',async({page})=>{
  for(let i=0;i<30&&!(await state()).fleet.cars.find((c:any)=>c.modelId===408)?.wrecked;i++){await page.evaluate(()=>(window as any).__game.launchCar(15));await page.waitForTimeout(50);}
  await expect.poll(async()=>(await state()).fleet?.cars.find((c:any)=>c.modelId===408)?.wrecked,{timeout:5000}).toBe(true);
  expect(errors).toEqual([]);
+});
+
+test('the typed invisible car toggle keeps fitted wheels and restores the body and spoiler',async({page})=>{
+ test.setTimeout(120000);
+ await page.goto('/');
+ await page.getByRole('button',{name:'Explore San Andreas',exact:true}).click({timeout:60000});
+ await endStoryMission(page);
+ await page.waitForFunction(()=>(window as any).__game.state().player.grounded);
+ await page.evaluate(async()=>{
+  const g=(window as any).__game,fleet=g.fleet(),up=fleet.catalog.upgrades;
+  const car=await fleet.spawnScriptCar(560,{x:2481,y:g.groundAt(2481,1666,40),z:1666},Math.PI/2);
+  (window as any).__sultan=car;
+  fleet.drawUpgradePart(car,up.idOf('wheel_sr6'));
+  fleet.drawUpgradePart(car,up.idOf('spl_a_s_b'));
+ });
+ const visible=()=>page.evaluate(()=>{
+  const car=(window as any).__sultan.car,root=car.root,wheels=new Set(Object.values(car.wheelFrameNames()));
+  let body=0,spoiler=0,rims=0;
+  root.traverseVisible((mesh:any)=>{
+   if(mesh.userData.nativeAtomic===undefined)return;
+   let part=false;
+   for(let frame=mesh;frame;frame=frame.parent){
+    if(frame.userData.nativePart)part=true;
+    if(wheels.has(frame.name)){if(part)rims++;return;}
+    if(frame.name==='ug_spoiler'&&part){spoiler++;return;}
+   }
+   body++;
+  });
+  return {body,spoiler,rims};
+ });
+ await expect.poll(async()=>{const v=await visible();return v.body>0&&v.spoiler>0&&v.rims>=4;},{timeout:15000}).toBe(true);
+ const before=await visible();
+ await page.keyboard.type('XICWMD',{delay:30});
+ await expect.poll(visible).toEqual({body:0,spoiler:0,rims:before.rims});
+ await page.keyboard.type('XICWMD',{delay:30});
+ await expect.poll(visible).toEqual(before);
+});
+
+test('typed flying cars adds lift to the moving car and switches off again',async({page})=>{
+ test.setTimeout(90000);
+ await page.goto('/');
+ await page.getByRole('button',{name:'Explore San Andreas',exact:true}).click({timeout:60000});
+ await endStoryMission(page);
+ const id=await page.evaluate(async()=>{
+  const m=(window as any).__game.missionForProfiling(),id=m.vehicles.create(492,{x:2512,y:-1680,z:-100},0);
+  await m.vehicles.whenSettled(id);
+  m.runtime.world.warpPedIntoCar(1,id);
+  return id;
+ });
+ await page.waitForFunction(id=>(window as any).__game.missionForProfiling().vehicles.entity(id)?.occupied,id);
+ const probe=()=>page.evaluate(async id=>{
+  const g=(window as any).__game,car=g.missionForProfiling().vehicles.entity(id),body=car.body;
+  // Start both samples clear of the road, with identical forward speed and pitch.
+  body.setTranslation({x:2512,y:60,z:1680},true);
+  body.setRotation({x:0,y:0,z:0,w:1},true);
+  body.setLinvel({x:0,y:0,z:-40},true);
+  body.setAngvel({x:0,y:0,z:0},true);
+  for(let i=0;i<30&&body.linvel().y===0;i++)await new Promise(requestAnimationFrame);
+  return body.linvel().y;
+ },id);
+ const toggle=async(active:boolean)=>{
+  await page.keyboard.type('CHITTYCHITTYBANGBANG',{delay:25});
+  await expect.poll(()=>page.evaluate(()=>(window as any).__game.state().cheats.active.includes('carsFly'))).toBe(active);
+ };
+ await toggle(true);
+ expect(await probe()).toBeGreaterThan(0);
+ await toggle(false);
+ expect(await probe()).toBeLessThan(0);
 });

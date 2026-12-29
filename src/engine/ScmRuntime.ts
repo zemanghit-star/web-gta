@@ -173,7 +173,7 @@ export class ScmRuntime {
  startStreamed(bytes:Uint8Array,externalType=-1,argumentBits:readonly number[]=[]){
   const {id,thread}=this.start(0,argumentBits,{space:bytes});
   thread.isExternal=true;thread.externalType=externalType;
-  thread.missionOrders=androidStreamedOrders(bytes);
+  thread.missionOrders=androidStreamedOrders(bytes,this.touchControls);
   return {id,thread};
  }
  /** CStreamedScripts::StartNewStreamedScript (0x470890) for START_NEW_STREAMED_SCRIPT and the script brains: a loaded
@@ -241,6 +241,7 @@ export class ScmRuntime {
   g.messageFormatting={on:false,margin:0,width:0};
   g.radarZoom=0;g.radarShowBlipOnAllLevels=false;g.hideAllFrontEndMapBlips=false;
   g.displayHud=true;g.onscreenTimer.paused=false;
+  g.showUpdateStats=true; // CMissionCleanup::Process, Android 0x40e6fc
   for(let slot=1;slot<=MISSION_AUDIO_COUNT;slot++)g.missionAudio.clear(slot);
   g.releaseWeather();
   g.fires.setMaxGenerations(MISSION_CLEANUP_FIRE_GENERATIONS,this.world?.worldFires);
@@ -350,7 +351,7 @@ export class ScmRuntime {
  /** nowMs is CTimer game time; timeStepMs is its per-frame timestep in ms.
   * Call only for a running simulation frame. Waiting scripts' timers still
   * advance. New scripts are prepended and first execute on the next pass. */
- process(nowMs:number,timeStepMs:number,instructionBudget=10000){
+ process(nowMs:number,timeStepMs:number,instructionBudget=10000,canResume?:()=>boolean):void|Promise<void>{
   requireAsset(!this.processing,'SCM scheduler cannot be entered recursively.');
   requireAsset(Number.isInteger(nowMs)&&nowMs>=0&&nowMs<=0xffffffff,'Invalid SCM clock.');
   requireAsset(Number.isFinite(timeStepMs)&&timeStepMs>=0&&timeStepMs<=0x7fffffff,'Invalid SCM frame time.');
@@ -360,6 +361,8 @@ export class ScmRuntime {
   const elapsedMs=Math.trunc(timeStepMs);
   this.processing=true;
   this.clockMs=nowMs;
+  let held=false;
+  const finish=()=>{this.processing=false;this.currentThread=undefined;};
   try{
    // CTheScripts::Process: the two car watches, fail countdown, text-line reset, mission timers, then threads.
    if(this.world){this.game.upsideDownCars.updateTimers(timeStepMs,this.world);this.game.stuckCars.process(nowMs,this.world);}
@@ -370,7 +373,7 @@ export class ScmRuntime {
    if(this.game.failCurrentMission)this.game.failCurrentMission--;
    this.game.introRectangles.beginFrame(this.game.introText.useTextCommands);
    this.game.introText.beginFrame();
-   this.game.pads.sideMission=undefined;this.game.pads.loadLoot=false;this.game.pads.craneEntry=false;
+   this.game.pads.sideMission=undefined;this.game.pads.loadLoot=false;this.game.pads.craneEntry=false;this.game.pads.stinger=false;this.game.pads.exportConfirmation=false;this.game.pads.poolQuit=false;this.game.pads.gymCircle=undefined;
    // The audio engine's service of the last frame: a sample asked for is in, a playing one may have run out. A
    // line played last frame is first sized from the subtitle that frame left up.
    const world=this.world;
@@ -381,19 +384,39 @@ export class ScmRuntime {
    this.game.animBlocks.service(nowMs);
    this.game.modelRequests.service(nowMs);
    tickTimers(this.missionLocals,delta);
-   for(let slot=this.head,next:Slot|undefined;slot;slot=next){
-    next=slot.next;
+   const pending=this.processSlots(this.head,nowMs,delta,ticks,instructionBudget,canResume);
+   if(pending){held=true;return pending.finally(finish);}
+  }finally{if(!held)finish();}
+ }
+ // CREATE_CAR through DELETE_CAR can be one native turn. For example
+ // MTBIKER uses a temporary bike at the rider's exact position to lay
+ // out the grid. Advancing physics between those commands ejects CJ.
+ private processSlots(start:Slot|undefined,nowMs:number,delta:number,ticks:number,instructionBudget:number,canResume?:()=>boolean,remaining?:{budget:number;next?:Slot}):void|Promise<void>{
+   for(let slot=start,next:Slot|undefined;slot;slot=next){
+    next=remaining?remaining.next:slot.next;
     // The script that just ran may have retired the saved successor.
     // CTheScripts::Process (iOS 0x1001cdf58) ends the pass there. Links no longer
     // describe the active list, even if a new script reused its ID.
     if(slot.retired)break;
-    tickTimers(slot.timers,delta);
+    const resume=remaining;remaining=undefined;
+    if(resume===undefined)tickTimers(slot.timers,delta);
     const {thread}=slot;
     // A command this runtime has not ported stops that thread where the original would have carried on. The
     // rest of the script keeps running, which is what lets MAIN's own loop go on after a mission gives up.
     // `onUnsupported` is how a host hears about it; without one the command still throws.
     this.currentThread=thread;
-    try{if(thread.run(nowMs,instructionBudget,ticks)==='waiting-for-scene')break;}
+    try{
+     if(thread.run(nowMs,resume?.budget??instructionBudget,ticks,resume!==undefined)==='waiting-for-scene')break;
+     const wait=thread.assetWait;
+     if(wait){
+      const interrupted=slot,continuation={budget:wait.budget,next};
+      this.currentThread=undefined;
+      return wait.ready.then(()=>{
+       if(canResume&&!canResume())return;
+       return this.processSlots(interrupted,nowMs,delta,ticks,instructionBudget,canResume,continuation);
+      });
+     }
+    }
     catch(error){
      if(error instanceof UnsupportedScmCommand&&this.onUnsupported)this.onUnsupported(error,slot.thread);
      else if(!(error instanceof UnsupportedScmCommand)&&this.onThreadError)this.onThreadError(error,slot.thread);
@@ -411,6 +434,5 @@ export class ScmRuntime {
      }finally{replay?.afterSave();}
     }
    }
-  }finally{this.processing=false;this.currentThread=undefined;}
  }
 }

@@ -131,11 +131,14 @@ export class NativeWanted {
  setWantedLevel(level:number){if(CHEATS.isActive('neverWanted'))return;this.crimes.fill(undefined);this.chaos=WANTED_CHAOS[Math.max(0,Math.min(this.maximumWantedLevel,Math.floor(level)))];this.updateWantedLevel();}
  /** CWanted::SetWantedLevelNoDrop. */
  setWantedLevelNoDrop(level:number){if(this.level<this.levelBeforeParole)this.setWantedLevel(this.levelBeforeParole);if(level>this.level)this.setWantedLevel(level);}
- /** CWanted::AddCrimeToQ with the GTA III/VC return value: true when the crime is new or not yet reported. */
+ /** Invert CWanted::AddCrimeToQ's "already reported" result for the
+  * immediate callers. Delayed reports use only the queue itself. */
  private addCrimeToQ(type:number,id:string,reported:boolean,dontCare:boolean){
   const existing=this.crimes.find(c=>c&&c.type===type&&c.id===id);
   if(existing){if(existing.reported)return false;existing.reported=reported;return true;}
-  const free=this.crimes.findIndex(c=>!c);if(free<0)return false;
+  // Android 0x4c6060 returns unreported on overflow. A witness can
+  // still report the crime now without displacing a pending victim.
+  const free=this.crimes.findIndex(c=>!c);if(free<0)return true;
   const point=this.crimePosition?.();
   this.crimes[free]={type,id,start:this.now,reported,dontCare,position:point&&{...point}};return true;
  }
@@ -143,10 +146,11 @@ export class NativeWanted {
  reportCrimeNow(type:number,dontCare:boolean,position=this.crimePosition?.()){
   if(CHEATS.isActive('neverWanted'))return false;
   let mul=this.gangWarFighting()?0:Math.max(Math.fround(this.multiplier),0);
-  if(dontCare)mul=Math.fround(mul/3);
-  mul=Math.fround(mul*(CRIME_CHAOS[type]??1));
+  // Android 0x4c618c–1a4 multiplies by 0x3eaa7efa (0.333f).
+  // ReportCrimeNow rounds the sum once before converting to integer.
+  if(dontCare)mul=Math.fround(mul*Math.fround(.333));
   const before=this.level;
-  if(type!==CRIME.none&&type!==CRIME.fireWeapon)this.chaos+=Math.trunc(mul);
+  if(type!==CRIME.none&&type!==CRIME.fireWeapon)this.chaos=Math.trunc(Math.fround(this.chaos+mul*(CRIME_CHAOS[type]??1)));
   this.chaos=Math.max(this.chaos,this.chaosBeforeParole);
   this.updateWantedLevel();
   const raised=this.level>before;if(raised)this.onLevelRaisedByCrime?.(type,position);

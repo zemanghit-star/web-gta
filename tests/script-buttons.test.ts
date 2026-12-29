@@ -44,6 +44,14 @@ test('a rhythm game reading the left stick while CJ is held puts up the port’s
  expect(touchActionsForReads(stick,{inVehicle:false,menu:true,asked:[],held:true})).toEqual([]);
 });
 
+test.each(['BBALL','POOL2'] as const)('%s keeps movement, shoot and quit available while CJ is under script control',stickGame=>{
+ const held={inVehicle:false,menu:false,asked:[],held:true,stickGame};
+ const stick=[BUTTON.leftStickX,BUTTON.leftStickY];
+ expect(touchActionsForReads(new Set([...stick,BUTTON.cross]),held)).toEqual([]);
+ expect(touchActionsForReads(new Set([...stick,BUTTON.triangle,BUTTON.rightShock]),held))
+  .toEqual(['VEHICLE_ENTER_EXIT','PED_LOOKBEHIND']);
+});
+
 test('a read-only price row uses the script decision buttons until the preview finishes',()=>{
  const preview={type:0,interactive:[false,true] as [boolean,boolean]};
  const both=new Set([BUTTON.cross,BUTTON.triangle]);

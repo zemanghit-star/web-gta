@@ -37,9 +37,10 @@ import {modelObject} from '../assets/ModelObjects';
 import {nativePhysicalAmbientState,setNativePhysicalLighting} from '../assets/nativeMaterial';
 import {DEFAULT_COLLISION_LIGHT} from '../assets/collisionLighting';
 import type {NativePointLights} from '../world/nativePointLights';
-import {installNativeVehicleBody,isVehicleCollisionPart} from './nativeVehicleBody';
+import {installNativeVehicleBody,isVehicleCollisionPart,setVehicleHeavy} from './nativeVehicleBody';
 import {CAR_SOLVER_GROUPS,vehicleSolverGroups,PED_SOLVER_GROUPS,SCRIPT_OBJECT_SOLVER_GROUPS,SCRIPT_OBJECT_MESH_SOLVER_GROUPS} from './solverGroups';
-import {aircraftBaseOffset,aircraftSuspensionProbes} from './nativeAircraftBase';
+import {aircraftBaseOffset,aircraftRoadPose,aircraftSuspensionProbes} from './nativeAircraftBase';
+import {placeAutomobileOnRoad} from './nativeAutomobileRoadPlacement';
 import {nativeWheelContactBrightness} from './nativeCarContactLighting';
 import {nativeContactLightMultiplier} from './nativeContactLighting';
 import {prepareHandling} from './nativeHandling';
@@ -55,7 +56,7 @@ import {stepPlaneWheelRoll,type PlaneWheelRoll} from './planeWheelRoll';
 import {stepPlaneRest,type PlaneRestState} from './nativePlaneRest';
 import {nativePlaneCollisionDamage} from './nativePlaneCollisionDamage';
 import {MISSION_PLANE_CRASH_AND_BURN,MISSION_PLANE_ATTACK_PLAYER,MISSION_PLANE_ATTACK_PLAYER_POLICE,MISSION_PLANE_DOG_FIGHT_PLAYER,MISSION_PLANE_FLYINDIRECTION,MISSION_PLANE_FLYTOCOORS,MISSION_PLANE_FOLLOW_ENTITY,atanOfXY,newPlaneAI,planeSearchDue,steerAIPlane,type PlaneAI,type PlanePilot} from './nativePlaneAI';
-import {applyNativeBuoyancy,nativeBuoyancySplashEdges,nativeSplashParticles,type NativeBuoyancyBody,type NativeVec} from './nativeBuoyancy';
+import {saveVehicleWater,restoreVehicleWater,type SavedVehicleWater,applyNativeBuoyancy,nativeBuoyancySplashEdges,nativeSplashParticles,type NativeBuoyancyBody,type NativeVec} from './nativeBuoyancy';
 import type {NativeAnimation} from '../assets/ifp';
 import {vehicleAnimation,VEHICLE_ANIM,type VehicleAnimGroupData} from '../assets/vehicleAnimGroups';
 export const PLAYABLE_PLANES:Readonly<Record<number,string>>={476:'Rustler',511:'Beagle',512:'Cropduster',513:'Stuntplane',519:'Shamal',553:'Nevada',593:'Dodo',592:'Andromada',417:'Leviathan',425:'Hunter',447:'Seasparrow',469:'Sparrow',487:'Maverick',488:'News Maverick',497:'Police Maverick',548:'Cargobob',563:'Raindance',520:'Hydra',
@@ -92,7 +93,7 @@ export function advancePlaneEntry(entry:PlaneEntry,dt:number){
   entry.time-=duration;entry.index++;
  }
 }
-type Assets=Awaited<ReturnType<Awaited<ReturnType<typeof openStaticWorldVehicles>>['load']>>;
+type Assets=Awaited<ReturnType<Awaited<ReturnType<typeof openStaticWorldVehicles>>['load']>>&{colourIndices?:readonly number[];colors?:NativeCarColors};
 // CHeli::ProcessFlyingCarStuff (0x6c8cec): 0x3c75c290, one float above .015.
 const BLADE_CONTACT_SPEED=Math.fround(HELI_ROTOR_FLY*Math.fround(.1));
 export type AircraftWheelLight=(hit:RAPIER.RayColliderIntersection,wheel:number)=>number|undefined;
@@ -235,7 +236,15 @@ export class WorldPlane extends DrivableVehicle {
  }
  toggleVtol(){if(this.modelId!==520)return '';this.vtol=!this.vtol;return this.vtol?'Hydra: vertical lift':'Hydra: forward flight';}
  /** physicalFlags.bMakeMassTwiceAsBig (SET_CAR_HEAVY): the water's drag ×1.5. */
- heavy=false;
+ private scriptHeavy=false;
+ get heavy(){return this.scriptHeavy;}
+ set heavy(heavy:boolean){
+  this.scriptHeavy=heavy;
+  const inertia=setVehicleHeavy(this.body,this.assets.handling.values,heavy);
+  Object.assign(this.handling.values,inertia);
+  if(this.pedestrianBody)Object.assign(this.pedestrianBody,inertia);
+  this.water.buoyancy=Math.fround(this.handling.buoyancy*(heavy?2:1));
+ }
  /** vehicleFlags.bHeliMinimumTilt (SET_HELI_STABILISER), read by both heli flight branches. */
  heliMinimumTilt=false;
  /** CHeli::m_fHeliRotorSpeed, nominally 0 to 0.22: dust, water, blade contact and sound read it. */
@@ -743,7 +752,7 @@ export class WorldPlane extends DrivableVehicle {
   const {suspensionUpperLimit,suspensionLowerLimit}=this.handling.values;
   this.suspensionProbes=aircraftSuspensionProbes(assets.model.frames,!this.helicopter,suspensionUpperLimit,suspensionLowerLimit,assets.vehicle.frontWheelSize,assets.vehicle.rearWheelSize);
   this.reflection.useModel(assets.model);
-  this.physical=installNativeVehicleBody(sim.world,assets.collision!,this.handling,{position,rotation:{x:0,y:Math.sin(heading/2),z:0,w:Math.cos(heading/2)}},{friction:.05,restitution:0});this.body=this.physical.body;this.car={body:this.body,root:this.root};
+  this.physical=installNativeVehicleBody(sim.world,assets.collision!,this.handling,{position,rotation:{x:0,y:Math.sin(heading/2),z:0,w:Math.cos(heading/2)}},{friction:.05,restitution:0});this.body=this.physical.body;this.car={body:this.body,root:this.root,setColors:colors=>this.paint?.setColors(colors)};
   // ProcessColModels never tests a vehicle's triangles against world triangles. As on cars, those contacts can
   // pin a small plane inside a roof; spheres and landing gear still meet the world's mesh.
   for(let i=0;i<this.body.numColliders();i++){const c=this.body.collider(i);c.setSolverGroups(vehicleSolverGroups(c));}
@@ -761,7 +770,11 @@ export class WorldPlane extends DrivableVehicle {
   // Native plane models reuse a main wheel atomic at empty wheel dummy frames.
   const wheelAtomic=model.atomics.find(a=>/^wheel(?:\d|_[lr])?$/.test(model.frames[a.frame].name));
   if(wheelAtomic){for(const [index,frame] of model.frames.entries())if(/^wheel_.*_dummy$/.test(frame.name)&&!model.atomics.some(a=>{let at=a.frame;while(at>=0){if(at===index)return true;at=model.frames[at].parent;}return false;}))model.atomics.push({...wheelAtomic,frame:index});}
-  this.visual=modelObject(model,assets.textures,undefined,undefined,{worldLighting:true,ambient:this.ambient,carEnv:this.reflection.state});bindNativeCarDirt(this.visual.materialBindings).setLevel(randomSeed()%15);if(colors)bindNativeCarPaint(this.visual.materialBindings,assets.textures.find(t=>t.name==='vehiclelights128')).setColors(colors);this.root.add(this.visual.root);scene.add(this.root);
+  this.visual=modelObject(model,assets.textures,undefined,undefined,{worldLighting:true,ambient:this.ambient,carEnv:this.reflection.state});
+  bindNativeCarDirt(this.visual.materialBindings).setLevel(randomSeed()%15);
+  this.paint=bindNativeCarPaint(this.visual.materialBindings,assets.textures.find(t=>t.name==='vehiclelights128'));
+  if(colors)this.paint.setColors(colors);
+  this.root.add(this.visual.root);scene.add(this.root);
   this.visual.root.updateMatrixWorld(true);
   const seen=new Set<string>();
   this.visual.root.traverse(object=>{
@@ -784,6 +797,11 @@ export class WorldPlane extends DrivableVehicle {
   this.previous={...position};this.previousRotation={...this.body.rotation()};this.update(1);
  }
  distance(){const p=this.sim.player.position,b=this.body.translation();return Math.hypot(p.x-b.x,p.y-b.y,p.z-b.z);}
+ placeOnRoadProperly(building?:(collider:RAPIER.Collider)=>boolean){
+  const {model,vehicle}=this.assets,{suspensionUpperLimit,suspensionLowerLimit,suspensionForce}=this.handling.values;
+  const pose=aircraftRoadPose(model.frames,!this.helicopter,suspensionUpperLimit,suspensionLowerLimit,suspensionForce,vehicle.frontWheelSize,vehicle.rearWheelSize);
+  return !!pose&&placeAutomobileOnRoad(this.sim.world,this.body,pose,building);
+ }
  get baseOffset(){return aircraftBaseOffset(this.assets.model.frames,this.collisionBounds.min[2],this.handling.values.suspensionLowerLimit,this.assets.vehicle.frontWheelSize,!this.helicopter);}
  get modelFlags(){return this.handling.values.modelFlags;}
  /** The ped_frontseat dummy in native model space, mirrored to the driver's side (GetSeatPositionInVehicle). */
@@ -1298,6 +1316,10 @@ export class WorldPlane extends DrivableVehicle {
  private planeInput={pitch:0,roll:0,rudder:0,accel:0};
  /** CPlane::m_fPropSpeed. */
  propSpeed=0;
+ saveWater(){return saveVehicleWater(this.water,this.handling.buoyancy,this.heavy);}
+ restoreWater(saved:SavedVehicleWater){
+  this.inWater=restoreVehicleWater(this.water,saved,this.handling.buoyancy,this.handling.values.mass,this.heavy);
+ }
  /** CAutomobile::ProcessBuoyancy for aircraft over WATER.DAT surfaces, at native gravity (0.008 a 50 Hz step, which the
   * flight step applies), so the buoyancy force is the native one. */
  private floatOnWater(dt:number){
@@ -1319,7 +1341,7 @@ export class WorldPlane extends DrivableVehicle {
   }
   this.water.touching=state.touchingWater;this.water.buoyancy=state.buoyancyConstant;this.inWater=result.inWater;this.drowning=result.drowning;
   if(!result.inWater)return;
-  if(result.drowning&&this.occupied&&this.sim.player.health>0)this.sim.handlePlayerBreath(dt);
+  if(result.drowning&&this.playersVehicle&&this.sim.player.health>0)this.sim.handlePlayerBreath(dt);
   const [mx,my,mz]=state.moveSpeed,[tx,ty,tz]=state.turnSpeed;
   this.body.setLinvel({x:mx*50,y:mz*50,z:-my*50},true);this.body.setAngvel({x:tx*50,y:tz*50,z:-ty*50},true);
   if(this.helicopter)this.rotorSpeed=rotor.rotorSpeed;
@@ -1455,7 +1477,8 @@ export class WorldPlane extends DrivableVehicle {
  snapshot(){return {inWater:this.inWater,drowning:this.drowning,health:this.health,rotorSpeed:this.rotorSpeed,vtol:this.modelId===520?this.vtol:null,helicopter:this.helicopter,modelId:this.modelId,name:this.name,occupied:this.occupied,gearUp:this.gearUp,throttle:this.throttle,grounded:this.grounded,stall:this.stall,airspeed:this.airspeed,altitude:this.altitude,position:{...this.body.translation()},rotation:{...this.body.rotation()},velocity:{...this.body.linvel()}};}
  /** What the script's vehicle host reads of any vehicle: the body under `car`, the heading as WorldCar's (the
   * body's yaw turned half round), and whether it has gone. `car.root` is what the occupant renderer seats riders on. */
- readonly car:{body:RAPIER.RigidBody;root:Group};disposed=false;
+ private paint?:ReturnType<typeof bindNativeCarPaint>;
+ readonly car:{body:RAPIER.RigidBody;root:Group;setColors:(colors:NativeCarColors)=>void};disposed=false;
  /** A script's vehicle (CVehicle's MISSION_VEHICLE creation): the population never removes it; the script lets it go. */
  missionCar=false;
  /** CWeather::WindDir (native axes), which FlyingControl blows aircraft with. */

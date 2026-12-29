@@ -1,3 +1,4 @@
+import {policeDontCareAboutPedType} from '../src/ped/nativeAcquaintance';
 import {expect,test} from 'vitest';
 import {CRIME,NativeWanted,updatePursuitRoster} from '../src/simulation/nativeWanted';
 import {WEATHER_REGION,nativeWeatherRegion} from '../src/world/weatherRegion';
@@ -24,6 +25,19 @@ test('a full pursuit skips the speed gate for a cop that cannot displace anyone'
  expect(attempts).toEqual(['fast','close']);
  expect(displaced).toEqual(['near']);
  expect([...roster]).toEqual(['close']);
+});
+test('a full crime queue keeps its pending victims and still reports witnessed crimes',()=>{
+ const w=new NativeWanted();w.setWantedLevel(1);
+ for(let i=0;i<16;i++)w.registerCrime(CRIME.damagedPed,'ped:'+i);
+ w.registerCrime(CRIME.destroyHeli,'overflow'); // no slot for another delayed crime
+ w.reportCrime(CRIME.damageCar,'witnessed',cops);
+ w.registerCrimeImmediately(CRIME.speeding,'officer');
+ expect([w.snapshot().queued,w.chaos]).toEqual([16,105]);
+ // An existing pending event can still be promoted, but only once.
+ for(let i=0;i<2;i++)w.registerCrimeImmediately(CRIME.damagedPed,'ped:0');
+ expect(w.chaos).toBe(110);
+ w.update(1.1,true);
+ expect([w.chaos,w.level]).toEqual([185,2]); // the other 15 events, five each
 });
 test('queued crimes report after 500 ms and add CWanted::ReportCrimeNow chaos',()=>{
  const w=new NativeWanted();w.reportCrime(CRIME.damageCar,'ped1',none);expect(w.chaos).toBe(0);
@@ -117,4 +131,24 @@ test('the crime multiplier rounds as a float before converting chaos to an integ
  w.multiplier=Math.fround(.01);
  w.reportCrimeNow(CRIME.destroyHeli,false);
  expect(w.chaos).toBe(4);
+});
+
+test('a reduced vehicle crime adds five chaos and reaches one star on the tenth report',()=>{
+ const w=new NativeWanted(),reduced=policeDontCareAboutPedType('GANG2');
+ for(let i=0;i<9;i++)w.registerCrime(CRIME.killPedWithCar,'ped:'+i,reduced);
+ w.update(1.1,true);
+ expect([w.chaos,w.level]).toEqual([45,0]);
+ w.registerCrimeImmediately(CRIME.killPedWithCar,'ped:9',reduced);
+ expect([w.chaos,w.level]).toEqual([50,1]);
+ w.registerCrimeImmediately(CRIME.killPedWithCar,'ped:10',policeDontCareAboutPedType('CIVMALE'));
+ expect(w.chaos).toBe(68);
+});
+
+test('the reduced crime factor is applied to the active mission multiplier',()=>{
+ const w=new NativeWanted();w.multiplier=.5;
+ w.registerCrimeImmediately(CRIME.killPedWithCar,'ped:1',true);
+ expect(w.chaos).toBe(2);
+ w.gangWarFighting=()=>true;
+ w.registerCrimeImmediately(CRIME.killPedWithCar,'ped:2',true);
+ expect(w.chaos).toBe(2);
 });

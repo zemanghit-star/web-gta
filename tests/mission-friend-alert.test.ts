@@ -1,8 +1,11 @@
 import {expect,test} from 'vitest';
+import RAPIER from '@dimforge/rapier3d-compat';
+import {Ray,Vector3} from 'three';
 import {WorldPedestrians} from '../src/simulation/WorldPedestrians';
 import {NativeAcquaintance,ACQUAINTANCE_HATE,ACQUAINTANCE_RESPECT,ACQUAINTANCE_LIKE} from '../src/ped/nativeAcquaintance';
 import {missionDecisionTemplate} from '../src/ped/missionDecisions';
 import {EVENT} from '../src/ped/nativeDecisionMaker';
+import {NativePedScanner} from '../src/ped/nativePedScanner';
 
 // RIOT2 sets MISSION2 to respect itself and hate MISSION1, then sets 074E to 8 m and six friends.
 function scene(){
@@ -23,6 +26,114 @@ function scene(){
  const deliver=(ms:number)=>{crowd.gameTimeMs=()=>ms;crowd.deliverFriendAlerts();};
  return {crowd,enemy,sender,friends,scan,deliver};
 }
+
+test('VCRASH1 guards measure the 40 m limit to the target eye on the pueblo roof',()=>{
+ // Patrol l87 (Android l95) turns at +2470 on nw_bit_10. The roof is des_pueblo09.
+ const q={x:-1295.20764,y:85.97890,z:-2506.54834},t={x:-1300.99033,y:92.61719,z:-2545.54694};
+ const guard={actor:{player:{position:q}},scriptPedType:24,ranges:{sense:70}};
+ const player={position:t,crouched:false},body={isEnabled:()=>true};
+ const crowd=Object.assign(Object.create(WorldPedestrians.prototype),{
+  sim:{player,playerCollider:body,playerBody:body,world:{castRay:()=>null}},
+ });
+ const heading=Math.atan2(-1310.58423-q.x,-2517.54297-q.z),distance=Math.hypot(t.x-q.x,t.z-q.z);
+ expect(distance).toBeCloseTo(39.425,3);
+ // Standing 40.111 m, ducking 39.939 m.
+ expect(crowd.seesForAcquaintance(guard,heading,distance)).toBe(false);
+ player.crouched=true;
+ expect(crowd.seesForAcquaintance(guard,heading,distance)).toBe(true);
+ expect(crowd.seesForAcquaintance(guard,heading+Math.PI,distance)).toBe(false);
+});
+
+test('VCRASH1 guards see the driver of the spare Maverick through the pueblo openings',()=>{
+ // l75 at heading 10.304. The aircraft centre and driver are on opposite sides
+ // of the sight line past two des_pueblo10 faces during l85's patrol.
+ const t={x:-1343.21973,y:87.30851,z:-2538.33667},seat={x:-1343.96112,y:2539.85261,z:87.21964};
+ const walls=[
+  [new Vector3(-1321.0625,2539.1796875,86.65625),new Vector3(-1321.0625,2543.609375,89.1640625),new Vector3(-1321.0625,2544.28125,86.65625)],
+  [new Vector3(-1319.7578125,2538.828125,87.3828125),new Vector3(-1319.7578125,2539.1796875,88.4140625),new Vector3(-1319.7578125,2538.828125,88.4140625)],
+ ];
+ type Point={x:number;y:number;z:number};
+ const native=(p:Point)=>new Vector3(p.x,-p.z,p.y);
+ const world={castRay:({origin,dir}:{origin:Point;dir:Point},length:number)=>{
+  const ray=new Ray(native(origin),native(dir)),hit=new Vector3();
+  return walls.some(([a,b,c])=>ray.intersectTriangle(a,b,c,false,hit)&&hit.distanceTo(ray.origin)<=length);
+ }};
+ const body={isEnabled:()=>false},q={x:-1311.56472,y:86.7421875,z:-2545.87036};
+ const guard={actor:{player:{position:q}},scriptPedType:24,ranges:{sense:70}};
+ const crowd=Object.assign(Object.create(WorldPedestrians.prototype),{
+  sim:{player:{position:t,crouched:false},playerCollider:body,playerBody:body,world},playerSeatOrigin:()=>seat,
+ });
+ const sees=()=>crowd.seesForAcquaintance(guard,Math.PI/2,Math.hypot(t.x-q.x,t.z-q.z));
+ expect(sees()).toBe(true); // +2059 to +2076
+ q.x=-1312.43757;q.z=-2538.56831;
+ expect(sees()).toBe(false); // +2076 to +2093
+});
+
+test('Black Project guards see through the gate mesh until a solid object blocks it',async()=>{
+ await RAPIER.init();
+ const world=new RAPIER.World({x:0,y:0,z:0});
+ try{
+  // MAF4 patrol l114 (Android l122) returns east toward +5049. The
+  // intervening face of a51_gatecon_a uses TRANSPARENT_CLOTH, surface 66.
+  const gate=world.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array([
+   204.9765625,20.8671875,-1808.265625,204.9765625,17.6640625,-1804.484375,204.9765625,16.6640625,-1804.484375,
+  ]),new Uint32Array([0,1,2])));
+  const q={x:191.535,y:16.640625,z:-1809.588},t={x:207,y:16.640625,z:-1805};
+  const guard={actor:{player:{position:q}},scriptPedType:24,ranges:{sense:30}};
+  const body={isEnabled:()=>true};
+  let transparent=true;
+  const crowd=Object.assign(Object.create(WorldPedestrians.prototype),{
+   sim:{player:{position:t,crouched:false},playerCollider:body,playerBody:body,world},
+   isSeeThrough:(hit:RAPIER.RayColliderIntersection)=>transparent&&hit.collider.handle===gate.handle,
+   armedMoveObstacle:(c:RAPIER.Collider,objects:boolean)=>c.handle===gate.handle||objects,
+  });
+  const heading=Math.atan2(q.x-131.24,q.z+1811.194);
+  const sees=()=>crowd.seesForAcquaintance(guard,heading,Math.hypot(t.x-q.x,t.z-q.z));
+  world.step();
+  expect(sees()).toBe(true);
+  transparent=false;
+  expect(sees()).toBe(false);
+  transparent=true;
+  const object=world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(206,18.3,-1805.3));
+  world.createCollider(RAPIER.ColliderDesc.cuboid(.1,1,1),object);
+  world.step();
+  expect(sees()).toBe(false);
+ }finally{world.free();}
+});
+
+test.each([
+ {distance:10.3,ticks:1,seen:true},
+ {distance:10.3,ticks:17,seen:false},
+ {distance:39.997,ticks:1,seen:false}, // Eye height puts CJ beyond the 40 m sphere.
+ {distance:-9,ticks:1,seen:false},
+])('HEIST2 checks the live target at $distance m on tick $ticks',({distance,ticks,seen})=>{
+ // Dam and Blast, first patrol after the cutscene. Guard l163 (Android l172)
+ // gets a 10 m sense range, m_steal and a 30 m friend alert radius.
+ const q={x:-826.372925,y:6.0692,z:-1946.9884},goal={x:-823.3667,z:-1933.53992};
+ const heading=Math.atan2(goal.x-q.x,goal.z-q.z),acquaintance=new NativeAcquaintance();
+ acquaintance.set(ACQUAINTANCE_HATE,1);
+ const at=(d:number)=>({x:q.x+Math.sin(heading)*d,y:q.y,z:q.z+Math.cos(heading)*d});
+ const player={position:at(9.9),health:100,crouched:false},body={isEnabled:()=>true};
+ const scanner=new NativePedScanner<'guard'|'player'>();
+ const guard={actor:{player:{position:q,heading}},goTo:goal,mission:true,scriptPedType:24,health:100,
+  ranges:{sense:10,informFriends:30,informFriendLimit:10},acquaintance,pedScanner:scanner};
+ const crowd=Object.assign(Object.create(WorldPedestrians.prototype),{
+  sim:{player,playerCollider:body,playerBody:body,world:{castRay:()=>null}},
+  scriptDecisionMaker:()=>missionDecisionTemplate('m_steal.ped'),
+ });
+ const tick=()=>scanner.tick('guard',true,false,guard.ranges.sense,['player'] as const,who=>{
+  const p=who==='guard'?q:player.position;
+  return {position:{x:p.x,y:-p.z,z:p.y+1},dead:false};
+ });
+ tick();
+ expect(scanner.entities).toEqual(['player']);
+ player.position=at(distance);
+ for(let i=0;i<ticks;i++)tick();
+ expect(scanner.entities).toEqual(ticks===17?[]:['player']);
+ crowd.scanMissionEnemies(guard,.1);
+ if(seen)expect(guard).toMatchObject({highestEvent:{type:EVENT.acquaintancePedHate}});
+ else expect(guard).not.toHaveProperty('highestEvent');
+});
 
 test('a threat reaches only the first six respected friends after the delay and does not spread again',()=>{
  const {sender,enemy,friends,scan,deliver}=scene();

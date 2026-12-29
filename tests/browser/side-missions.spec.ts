@@ -79,6 +79,40 @@ test('Paramedic releases street recruits on start and restores recruitment on ca
  expect(errors).toEqual([]);
 });
 
+test('Paramedic keeps level 12 on pagehide and restores stat messages on a repeat finish',async({page})=>{
+ test.setTimeout(180000);
+ const reward=()=>page.evaluate(()=>{
+  const g=(window as any).__game,r=g.missionForProfiling().runtime;
+  return {cash:g.sim.money,saved:r.game.stats.get(151),level:r.game.stats.get(158),healthStat:r.game.stats.get(24),
+   completed:r.globals.getInt32(5948,true),showStats:r.game.showUpdateStats};
+ });
+ const complete=async()=>{
+  await page.keyboard.press('Digit2',{delay:600});
+  await page.waitForFunction(()=>{
+   const r=(window as any).__game.missionForProfiling().runtime;
+   const t=r.active.find(({thread}:any)=>thread.name==='AMBULAN')?.thread;
+   // Stage 78 deliveries at the main loop. Run the bundled level record, bonus, and cleanup.
+   if(!t||t.ip!==t.base+11094)return false;
+   r.game.stats.increment(151,78);
+   r.globals.setInt32(32844,12,true);
+   t.ip=t.base+13004;
+   return true;
+  },undefined,{timeout:30000});
+  await expect.poll(async()=>(await mission(page)).threads).not.toContain('AMBULAN');
+ };
+ await atTheWheel(page,416);
+ const initial=await reward();
+ expect(initial).toMatchObject({saved:0,level:0,completed:0});
+ await complete();
+ const first={cash:initial.cash+5000,saved:78,level:12,healthStat:1000,completed:2};
+ await expect.poll(reward).toMatchObject(first);
+ await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+ await atTheWheel(page,416);
+ await expect.poll(reward).toMatchObject(first);
+ await complete();
+ await expect.poll(reward).toEqual({...first,cash:first.cash+5000,saved:156,showStats:true});
+});
+
 test('the Boxville burglary job opens only tagged doors and closes them when time runs out',async({page},testInfo)=>{
  test.setTimeout(180000);
  const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
@@ -114,7 +148,7 @@ test('the Boxville burglary job opens only tagged doors and closes them when tim
 async function startSanFierroBurglary(page:Page,touch=false){
  // A checkpoint near the real San Fierro house keeps the fixture out of the opening mission and the drive across town.
  await page.addInitScript(()=>localStorage.setItem('web-gta.progress.v1',JSON.stringify({version:1,cityUnlocked:3,
-  savedLocation:{x:-1747,y:1169,z:24.3,heading:0,timeMinutes:1320}})));
+  savedLocation:{x:-1750,y:1177,z:24.2,heading:0,timeMinutes:1320}})));
  await page.goto('/');await page.getByRole('button',{name:'Explore San Andreas',exact:true}).click({timeout:90000});
  await page.waitForFunction(()=>{const s=(window as any).__game?.state();return s?.player.position.x < -1700&&s.player.grounded&&!s.terrainHold&&s.entryExits?.count===376;},undefined,{timeout:90000});
  const house=await page.evaluate(()=>{
@@ -125,9 +159,22 @@ async function startSanFierroBurglary(page:Page,touch=false){
  const car=await page.evaluate(()=>{
   const g=(window as any).__game,m=g.missionForProfiling();
   g.sim.timeMinutes=1320;m.runtime.game.clock.setGameClock(22,0,0,g.gameTimeMs());
-  return m.vehicles.create(609,{x:-1747,y:1169,z:-100},90);
+  // The low-Z query finds the roof of vicstuff_sfe6000 south of the pavement.
+  // Park on road10_sfe, with the house exit outside the 3.5m delivery box behind the van.
+  return m.vehicles.create(609,{x:-1742,y:1182,z:-100},90);
  });
- await page.waitForFunction(car=>{const g=(window as any).__game;return g.missionForProfiling().vehicles.entity(car)&&!g.state().terrainHold;},car,{timeout:60000});
+ await page.waitForFunction(car=>{
+  const g=(window as any).__game,van=g.missionForProfiling().vehicles.entity(car);
+  return van&&!van.settleSpawnGround&&!g.state().terrainHold;
+ },car,{timeout:60000});
+ const start=await page.evaluate(car=>{
+  const g=(window as any).__game,p=g.sim.player.position,v=g.missionForProfiling().vehicles.positionOf(car);
+  return {feet:p.y,van:v.z,distance:Math.hypot(p.x-v.x,p.z+v.y)};
+ },car);
+ expect(start.feet).toBeCloseTo(24.125,0);
+ expect(start.van).toBeGreaterThan(24);
+ expect(start.van).toBeLessThan(26);
+ expect(start.distance).toBeGreaterThan(6);
  await page.evaluate(car=>(window as any).__game.missionForProfiling().runtime.world.warpPedIntoCar(1,car),car);
  await page.waitForFunction(()=>(window as any).__game.state().fleet?.cars.some((c:any)=>c.modelId===609&&c.occupied));
  if(touch)await page.locator('.touch-context button[data-code=Digit2]').tap({timeout:15000});
@@ -267,14 +314,13 @@ test('BURGJB tracks a house across both doors and returns CJ outside when the in
 for(const touch of [false,true])test.describe(touch?'phone burglary':'desktop burglary',()=>{
  if(touch){
   test.use({isMobile:true,hasTouch:true,viewport:{width:844,height:390}});
-  test.beforeEach(async({page})=>{
-   await page.addInitScript(()=>localStorage.setItem('grove-touch-v1',JSON.stringify({steering:'stick',steeringChosen:true})));
-  });
  }
 test('BURGJB finds a furnished kitchen, keeps stolen loot out on re-entry, and pays at the San Fierro lockup',async({page},testInfo)=>{
  test.setTimeout(240000);
  const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
  const {house,car}=await startSanFierroBurglary(page,touch);
+ const steering=page.locator('.touch-steering-choice');
+ if(touch)await expect(steering).toBeVisible();
  const read=()=>page.evaluate(()=>{
   const g=(window as any).__game,m=g.missionForProfiling(),{runtime}=m;
   const t=runtime.active.find(({thread}:any)=>thread.name==='BURGJB')?.thread;
@@ -418,8 +464,10 @@ test('BURGJB finds a furnished kitchen, keeps stolen loot out on re-entry, and p
  },car);
  await expect.poll(read,{timeout:70000}).toMatchObject({money:start.money+20,itemsStolen:start.itemsStolen+1,garage:1,gaveUp:[],skipped:[]});
  await expect(page.getByText('This load: 1 item $20',{exact:true})).toBeVisible();
+ if(touch)await expect(steering).toBeHidden();
  await page.screenshot({path:testInfo.outputPath('burglary-lockup-payout.png')});
  await expect.poll(read,{timeout:20000}).toMatchObject({money:start.money+20,loaded:0,control:true,enabled:true});
+ if(touch)await expect(steering).toBeVisible();
  await page.waitForFunction(()=>{const s=(window as any).__game.state();return !s.terrainHold&&s.fadeAlpha===0;});
  await page.screenshot({path:testInfo.outputPath('burglary-lockup-resumed.png')});
  expect(errors).toEqual([]);

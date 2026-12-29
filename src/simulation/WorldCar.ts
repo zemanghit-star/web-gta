@@ -1,3 +1,4 @@
+import {stepCheatFlight} from './nativeCheatFlight';
 import {componentVelocityAt,poweredSurface,solveContactPair,type MovingContactFrame} from './movingContact';
 import type {InstalledCollisionSource} from './nativeScene';
 import type {LoadDamage} from './scriptVehicleProp';
@@ -18,7 +19,7 @@ import {physicalCanBeDamaged} from '../combat/nativePhysicalProofs';
 import {blastBombTimerMs,carDamageHost,refusesCollisionDamage,firesExplodesOrShoots,notePlayerVehicleHarm,playerVehicleDamage,recordVehicleDamage,applyMeleeVehicleDamage,type MeleeVehicleSource,type VehicleDamager} from './carDamageHost';
 import type {AircraftImpactFrame} from './AircraftImpactFrame';
 import {strongestAircraftVehicleImpact} from './nativeAircraftImpact';
-import {isVehicleCollisionPart} from './nativeVehicleBody';
+import {isVehicleCollisionPart,setVehicleHeavy} from './nativeVehicleBody';
 import {padSteeringAxis} from './nativeSteeringInput';
 import {cullAirResistance} from './nativeAirResistance';
 import {requireAsset} from '../assets/binary';
@@ -50,6 +51,7 @@ import {usesRecordingMotion} from './recordingBody';
 import {skidmarkContact} from './skidmarkContact';
 import {Quaternion,Vector3,type Scene} from 'three';
 import {placeAutomobileOnRoad} from './nativeAutomobileRoadPlacement';
+import {touchCarBurnout} from './nativePedals';
 import {sampleNativeChassis} from './nativeChassis';
 import {applyNativeWheelDeltas} from './nativeWheelMotion';
 import {nativeVehicleSuspension} from './nativeVehicleSuspension';
@@ -88,7 +90,7 @@ import {carWindscreenFrame,findGlassTriangles,shotCrossesWindscreen} from './nat
 import {DOOR,MODEL_FLAG,createCarDoors,type CarAxes,type Vec} from './nativeDoor';
 import {NativeBouncingPanel} from './nativeBouncingPanel';
 import {FLYING,FlyingComponents} from './flyingComponents';
-import {applyNativeBuoyancy,nativeBuoyancySplashEdges,nativeSplashParticles,type NativeBuoyancyBody,type NativeVec} from './nativeBuoyancy';
+import {saveVehicleWater,restoreVehicleWater,type SavedVehicleWater,applyNativeBuoyancy,nativeBuoyancySplashEdges,nativeSplashParticles,type NativeBuoyancyBody,type NativeVec} from './nativeBuoyancy';
 import {nativeDoorAnimRatio,type DoorAnimKind,type VehicleAnimGroupData} from '../assets/vehicleAnimGroups';
 import {BOMB,activateBomb,bombDriverEntered,carBombEvents,stepBombTimer} from '../vehicle/nativeCarBomb';
 export interface TrafficControls {throttle:number;brake:number;steering:number;handbrake:boolean;
@@ -180,7 +182,7 @@ export class WorldCar extends DrivableVehicle {
   * horn press. The host sets it for the player's car. */
  pad:{carGun:boolean;carGunPressed?:boolean;looking:boolean;hornJustDown:boolean;stick?:{leftRight:number;upDown:number};hydraulicJump?:boolean;
   /** GetSteeringUpDown (−1 pushed forward, +1 pulled back) and GetAccelerate, for the mid-air control. */
-  steerUpDown?:number;accelerate?:boolean;
+  steerUpDown?:number;accelerate?:boolean;touchHandbrake?:boolean;
   /** The hovercraft's yoke and independent accelerator and brake buttons. */
   hovercraft?:{pitch:number;gas:number;brake:number}}={carGun:false,looking:false,hornJustDown:false};
  /** handlingFlags.bHydraulicInst's control, when the car is fitted with hydraulics. */
@@ -266,7 +268,14 @@ export class WorldCar extends DrivableVehicle {
  /** physicalFlags.bMakeMassTwiceAsBig, which SET_CAR_HEAVY sets: the suspension spring's damping limit ×0.75 and its
   * damping ×2 (ApplySpringCollisionAlt, ApplySpringDampening), and the water's drag ×1.5. */
  get heavy(){return this.input.suspension.makeMassTwiceAsBig;}
- set heavy(heavy:boolean){this.input.suspension.makeMassTwiceAsBig=heavy;}
+ set heavy(heavy:boolean){
+  this.input.suspension.makeMassTwiceAsBig=heavy;
+  const h=this.assets.handling,inertia=setVehicleHeavy(this.body,h.values,heavy);
+  this.mass=inertia.mass;this.turnMass=inertia.turnMass;
+  if(this.nativeBodyCache)Object.assign(this.nativeBodyCache,inertia);
+  // ProcessBuoyancy (0x6a6e38) restores the normal constant on dry ground.
+  this.water.buoyancy=Math.fround(h.buoyancy*(heavy?2:1));
+ }
  readonly horn={counter:0,pattern:0};siren=false;
  /** bIsLawEnforcer, set when the car is assigned to a police unit. */
  lawEnforcer=false;
@@ -293,6 +302,12 @@ export class WorldCar extends DrivableVehicle {
  carTraction=1;
  /** vehicleFlags.bTakeLessDamage (SET_CAR_STRONG). */
  takeLessDamage=false;
+ /** IS_CAR_IN_WATER also accepts the Vortex's front-left suspension on shallow water. */
+ get vortexOnWater(){
+  if(this.modelId!==MODEL_VORTEX)return false;
+  const wheel=this.wheelGround[CAR_WHEEL_INDEX.frontLeft];
+  return (this.lastCompression?.frontLeft??1)<1&&!!wheel&&!!this.surfaces.get(wheel.material)?.values.shallowWater;
+ }
  /** CAutomobile::m_nNumContactWheels: the wheels whose suspension line touched something last step. */
  get wheelsOnGround(){const c=this.lastCompression;return c?Object.values(c).filter(x=>x<1).length:0;}
  /** m_fWheelsSuspensionCompressionPrev, front left, rear left, front right, rear right (1 off the ground). */
@@ -372,7 +387,7 @@ export class WorldCar extends DrivableVehicle {
   /** Alarm horn, seconds remaining: 15 s when an armed alarm goes off (CPhysical::AddCollisionRecord on a vehicle
    * collision), 8 s for the authored break-in rattle; nearby foot officers investigate. */
   alarm=0;
-  private surfaces:Map<number,{values:{glass:number;roughness?:number};adhesionGroup?:string}>;
+  private surfaces:Awaited<ReturnType<typeof loadWorldRoadMaterials>>['records'];
   onWindscreenCrack?:()=>void;
   /** CarWindscreenShatters reports the sound at the vehicle origin before releasing the panes. */
   onWindscreenShatter?:(frame:NonNullable<ReturnType<typeof carWindscreenFrame>>,moveSpeed:Vec,origin:Vec)=>void;
@@ -478,6 +493,9 @@ export class WorldCar extends DrivableVehicle {
   super();
   this.movingComponent=new NativeMovingComponent(assets.vehicle.id,()=>!!sim.world.specialCollision.acquire(this.body));
   this.modelId=assets.vehicle.id;this.name=assets.vehicle.id===492?'Greenwood':assets.vehicle.model;this.surfaces=road.records;
+  // Android CAutomobile::CAutomobile (0x6a1508, 0x6a15b0) sets physical flags 0x840000
+  // for the Rhino. SET_CAR_PROOFS can subsequently replace these defaults.
+  if(this.modelId===432)this.proofs={bullet:true,fire:false,explosion:true,collision:false,melee:false};
   if(assets.flyingHandling)this.hovercraftDrive={input:{accel:0,pitch:0,roll:0,rudder:0},propeller:0};
   this.car=installNativeCar(sim.world,scene,assets,{position,rotation:{x:0,y:Math.sin(heading/2),z:0,w:Math.cos(heading/2)}},{friction:.4,restitution:0},takeComponents);
   const self=this;
@@ -1084,6 +1102,7 @@ export class WorldCar extends DrivableVehicle {
   this.nativeBodyCache=undefined;this.car.body.wakeUp();
  }
  movingComponentOffset(){const spec=movingComponentSpec(this.modelId);return this.movingComponent.offset(!!spec&&!!movingComponentPivot(this.assets.model,spec.frame));}
+  private touchBurnoutPedals=false;
   beforeStep(seconds:number,axes:{x:number;y:number;forward?:boolean;back?:boolean},handbrake:boolean,sources?:WorldCollisionSources){
    // Both participants need the incoming motion until the last car has processed contacts.
    this.stepVelocity=this.stepTurn=this.simplePose=undefined;
@@ -1191,6 +1210,9 @@ export class WorldCar extends DrivableVehicle {
   // ProcessControlInputs' automaticallyHandBrake: while the driver waits to slow down, is dragged out or holds exit,
   // the gas is 0 and the brake full, not the handbrake alone.
   p.automaticallyHandbrake=playerControl&&(this.exitHandbrake||this.exitHeld);
+  this.touchBurnoutPedals=driving&&this.occupied&&handbrake&&!!this.pad.touchHandbrake&&!p.automaticallyHandbrake&&this.modelId!==539&&
+   touchCarBurnout(this.forwardSpeedUnits(),this.assets.handling.values.handlingFlags,this.assets.handling.values.driveType,this.touchBurnoutPedals);
+  if(this.touchBurnoutPedals){p.handbrake=false;p.accelerate=p.brake=255;}
   // CAutomobile::ProcessControl's STATUS_ABANDONED branch: no handbrake, gas or steering, and a 0.2 brake once
   // |v|² < 0.01 units/frame (0.5 on a physical object is not modelled), else none: a car left on a slope settles.
   // These are the native pedals themselves (the S key's brake-then-reverse must not drive an empty car backwards).
@@ -1278,6 +1300,7 @@ export class WorldCar extends DrivableVehicle {
   this.steerAngle=result.steeringInput.angle;this.gasPedal=result.pedals.gas;this.gear=result.state.drivetrain.transmission.gear;
   this.updateAudioState(seconds*50,result.state.drivetrain.contacts,result.state.wheels,result.pedals);
   if(this.hovercraftDrive)this.flyHovercraft(seconds,p.engineOn);
+  else if(this.sim.cheatFlight&&ghostRoad===undefined)stepCheatFlight(this.sim.cheatFlight,this,seconds,'car',status,!this.wheelsOnGround,this.controlsDisabled);
   if(ghostRoad!==undefined){
    // CPhysical::ProcessCollision locks the up axis to the synthetic road and applies horizontal speed and yaw.
    // The body stays outside Rapier's active set, so integrate that motion here.
@@ -1373,6 +1396,9 @@ export class WorldCar extends DrivableVehicle {
   resetAfterTeleport(){
    this.resetRestAfterMove();
    this.car.resetSuspension();
+   // 0x6ad330 resets current compression (+0x9f0), keeping the previous
+   // samples (+0xa00). A Vortex must not report its old water contact.
+   if(this.modelId===MODEL_VORTEX)this.wheelGround.fill(null);
    this.lastRoad.clear();
    this.wheelSurfaces.clear();
   }
@@ -1599,6 +1625,10 @@ export class WorldCar extends DrivableVehicle {
    if(this.damageIntensity>0||this.inWater||!this.wheelTouchedGround||this.modelId===MODEL_VORTEX)return;
    const w=this.car.body.angvel();this.car.body.setLinvel({x:0,y:0,z:0},true);this.car.body.setAngvel({x:w.x,y:0,z:w.z},true);
   }
+  saveWater(){return saveVehicleWater(this.water,this.assets.handling.buoyancy,this.heavy);}
+  restoreWater(saved:SavedVehicleWater){
+   this.inWater=restoreVehicleWater(this.water,saved,this.assets.handling.buoyancy,this.mass,this.heavy);
+  }
   /** CAutomobile::ProcessBuoyancy for cars over WATER.DAT surfaces. A car falls at native gravity (ApplyGravity's 0.008
    * a step, NativeVehicleForces), so the buoyancy is native too: scaled for 9.81 it held a car at half its lift and
    * sank it. */
@@ -1612,8 +1642,8 @@ export class WorldCar extends DrivableVehicle {
    if(this.assets.handling.buoyancy===undefined||this.water.buoyancy===0&&!this.water.touching)this.water.buoyancy=this.assets.handling.buoyancy??0;
    const axis=(x:number,y:number,z:number)=>{const a=rotate(q,{x,y,z});return native(a);};
    // cBuoyancy::PreCalcSetup (0x6c5e80) asks the live entity for its COL.
-   const b=this.collisionBounds;
-   const state:NativeBuoyancyBody={position:native(p),right:axis(1,0,0),forward:axis(0,0,-1),up:axis(0,1,0),boundsMin:[...b.min] as NativeVec,boundsMax:[...b.max] as NativeVec,modelId:this.modelId,heli:false,anyWheelOffGround:this.wheelGround.some(g=>!g),touchingWater:this.water.touching,mass:h.mass,turnMass:h.turnMass,centerOfMass:[h.centerOfMassX,h.centerOfMassY,h.centerOfMassZ],heavy:this.heavy,buoyancyConstant:this.water.buoyancy,moveSpeed:native({x:v.x/50,y:v.y/50,z:v.z/50}),turnSpeed:native({x:w.x/50,y:w.y/50,z:w.z/50})};
+   const b=this.collisionBounds,{mass,turnMass}=this.heavy?this.nativeBody:h;
+   const state:NativeBuoyancyBody={position:native(p),right:axis(1,0,0),forward:axis(0,0,-1),up:axis(0,1,0),boundsMin:[...b.min] as NativeVec,boundsMax:[...b.max] as NativeVec,modelId:this.modelId,heli:false,anyWheelOffGround:this.wheelGround.some(g=>!g),touchingWater:this.water.touching,mass,turnMass,centerOfMass:[h.centerOfMassX,h.centerOfMassY,h.centerOfMassZ],heavy:this.heavy,buoyancyConstant:this.water.buoyancy,moveSpeed:native({x:v.x/50,y:v.y/50,z:v.z/50}),turnSpeed:native({x:w.x/50,y:w.y/50,z:w.z/50})};
    state.drowning=this.drowning;state.hovers=this.modelId===MODEL_VORTEX&&this.occupied;
    const rotor:Parameters<typeof applyNativeBuoyancy>[3]={rotorSpeed:0,initialBuoyancy:this.assets.handling.buoyancy??0},moveSpeed=[...state.moveSpeed] as NativeVec;
    const result=applyNativeBuoyancy(state,level,dt*50,rotor,1);
@@ -1625,7 +1655,7 @@ export class WorldCar extends DrivableVehicle {
    const hovering=!!state.hovers&&state.up[2]>.3;
    this.water.touching=state.touchingWater;this.water.buoyancy=state.buoyancyConstant;this.inWater=result.inWater;this.drowning=result.drowning;
    if(!result.inWater)return;
-   if(result.drowning&&this.occupied&&this.sim.player.health>0)this.sim.handlePlayerBreath(dt);
+   if(result.drowning&&this.playersVehicle&&this.sim.player.health>0)this.sim.handlePlayerBreath(dt);
    const [mx,my,mz]=state.moveSpeed,[tx,ty,tz]=state.turnSpeed;
    this.car.body.setLinvel({x:mx*50,y:mz*50,z:-my*50},true);this.car.body.setAngvel({x:tx*50,y:tz*50,z:-ty*50},true);
    if(result.blowUp&&this.health>0&&!hovering){this.health=0;this.blowUp();}
@@ -2225,6 +2255,13 @@ export class WorldCar extends DrivableVehicle {
  private nativeBodyCache?:{mass:number;turnMass:number;boundsMin:{x:number;y:number;z:number};boundsMax:{x:number;y:number;z:number}};
  /** The active collision box for the current model instance. */
  get collisionBounds(){return this.movingBounds??this.assets.collision.bounds;}
+ /** The script reads the extended model bounds before any road alignment. */
+ get scriptBaseOffset(){
+  const bottom=this.collisionBounds.min[2];
+  // Trailers and the Vortex also use the front line. Monster trucks compare
+  // against ride height minus wheel radius, inside the hull on all five models.
+  return this.assets.vehicle.type==='mtruck'?-bottom:-Math.min(bottom,this.car.frontSuspensionBottom);
+ }
  /** Hot per-ped checks reuse this until a moving component changes the box. */
  get nativeBody(){if(!this.nativeBodyCache){const b=this.collisionBounds;this.nativeBodyCache={mass:this.mass,turnMass:this.turnMass,boundsMin:{x:b.min[0],y:b.min[1],z:b.min[2]},boundsMax:{x:b.max[0],y:b.max[1],z:b.max[2]}};}return this.nativeBodyCache;}
  /** Distance from the car's origin to the farthest corner of its collision bounds, for cheap range culls. */
