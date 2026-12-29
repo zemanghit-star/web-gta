@@ -5257,7 +5257,8 @@ async function boot() {
   // A desktop draws its screen's own density, or one pixel per CSS pixel with the Resolution setting at Standard, and its
   // Adaptive resolution setting steps down from there while the game falls behind, as a phone's does. A touch screen has
   // both settings in its own panel.
-  const desktopRatio=()=>display.resolution==='high'?sharpRatio(devicePixelRatio,render.screenSize.width,render.screenSize.height):1;
+  const chromebook=/\bCrOS\b/i.test(navigator.userAgent);
+  const desktopRatio=()=>display.resolution==='high'?Math.min(sharpRatio(devicePixelRatio,render.screenSize.width,render.screenSize.height),chromebook?1.25:Infinity):1;
   let desktopSharp=desktopRatio();
   const newDesktopResolution=()=>!touchScreen&&!navigator.webdriver&&display.dynamicResolution?new DynamicResolution(desktopSteps(desktopSharp),readSettledResolution(),()=>!display.frameLimiter):undefined;
   let desktopResolution=newDesktopResolution();

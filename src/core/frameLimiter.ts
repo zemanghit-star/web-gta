@@ -18,7 +18,18 @@ export function parseDisplaySettings(value:unknown):DisplaySettings{
   dynamicResolution:typeof data.dynamicResolution==='boolean'?data.dynamicResolution:DEFAULT_DISPLAY.dynamicResolution};
 }
 export function readDisplaySettings():DisplaySettings{
- try{return parseDisplaySettings(JSON.parse(localStorage.getItem('grove-display-v1')??'null'));}catch{return {...DEFAULT_DISPLAY};}
+ try{
+  const raw=localStorage.getItem('grove-display-v1'),saved=JSON.parse(raw??'null');
+  const parsed=parseDisplaySettings(saved),migrated=localStorage.getItem('grove-display-unlimited-v1')==='1';
+  const legacyLimiter=!!saved&&typeof saved==='object'&&saved.frameLimiter===true;
+  const settings=migrateDisplaySettings(parsed,migrated,legacyLimiter);
+  if(!migrated){localStorage.setItem('grove-display-unlimited-v1','1');if(settings!==parsed)saveDisplaySettings(settings);}
+  return settings;
+ }catch{return {...DEFAULT_DISPLAY};}
+}
+/** One-time migration: the original saved 30 FPS choice was the browser's own old default, not a newer explicit preference. */
+export function migrateDisplaySettings(settings:DisplaySettings,migrated:boolean,legacyLimiter:boolean):DisplaySettings{
+ return !migrated&&legacyLimiter?{...settings,frameLimiter:false}:settings;
 }
 export function saveDisplaySettings(settings:DisplaySettings){
  try{localStorage.setItem('grove-display-v1',JSON.stringify(settings));}catch{/* The session keeps its settings. */}

@@ -6,6 +6,7 @@ test('the frame limiter draws 30 frames a second over the 60 Hz simulation, idle
  await page.goto('/');
  const state=()=>page.evaluate(()=>(window as any).__game.state());
  await expect.poll(()=>page.evaluate(()=>!!(window as any).__game)).toBe(true);
+ await page.evaluate(()=>(window as any).__game.setFrameLimiter(true));
  // Under the menu the loop idles at 10 a second.
  await page.waitForTimeout(500);
  const m0=await state();await page.waitForTimeout(2000);const m1=await state();
