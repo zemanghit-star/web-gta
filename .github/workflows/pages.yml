@@ -1,4 +1,4 @@
-# Build and deploy the production GitHub Pages artifact.
+# Build and deploy the current main branch to GitHub Pages.
 name: Deploy GitHub Pages
 
 on:
