@@ -497,13 +497,16 @@ export class WorldCar extends DrivableVehicle {
   this.modelFlags=h.modelFlags;this.animGroup=assets.animGroup??DEFAULT_VEHICLE_ANIM_GROUP;this.doors=createCarDoors(h.modelFlags,this.modelId);this.debris=new FlyingComponents(sim.world,scene);
   // CAutomobile::SetupModelNodes: cars without doors have every side door not present.
   if(h.modelFlags&MODEL_FLAG.noDoors){for(const door of [DOOR.leftFront,DOOR.rightFront,DOOR.leftRear,DOOR.rightRear])this.damageState.doors[door]=DAMSTATE.notPresent;this.refreshVisuals(true);}
+  // A Vortex is subtype plane even on its suspension. ProcessWheel
+  // (0x6da74c) leaves the wheels free while the propeller drives it.
+  const wheelKind=assets.vehicle.id===MODEL_VORTEX?'plane':assets.vehicle.id===MODEL_RC_BANDIT?'rcBandit':'car';
   this.input={gravity:{applyGravity:true,disableMoveForce:false,usesCollision:true},airResistance:{},
    pedals:{accelerate:0,brake:0,automaticallyHandbrake:false,handbrake:true,engineOn:true,drowning:false,driveByAim:false,rightShoulder:0,leftShoulder:0,unloadModel:false,forwardAllowed:true,reverseAllowed:true},
    steering:{steeringAxis:0,mouseDeltaX:0,mouseThirdPerson:false,mouseSteeringEnabled:false,vehicleMouseLook:false},// ProcessControlInputs' speed-sensitive steering lock reads GetAdhesiveLimit for the wheelbase on SURFACE_TARMAC.
    steeringControl:{playerStatus:true,tarmacAdhesion:surfaceAdhesiveLimit(road.rows,road.records.get(NATIVE_WHEELBASE_SURFACE)!,road.records.get(1)!)},
    // ProcessSuspension: the Vortex (and the unused CARS_ON_WATER cheat) springs along the car's down axis (ApplySpringCollision), other cars along the contact normal (Alt).
    suspension:{mode:assets.vehicle.id===MODEL_VORTEX?'direction':'normal',makeMassTwiceAsBig:false,frameLimit:1,springLimitMultiplier:2},
-   tires:{velocityFrequency:1,playerControlled:true,vehicleGrip:{physicsStatus:false,get perfectHandling(){return CHEATS.isActive('perfectHandling');},extraPerfectHandling:false,extraHandlingNitros:false,isPlayerVehicle:true,vortex:assets.vehicle.id===MODEL_VORTEX,get vortexAccelerationBrakeStatus(){return self.hovercraftDrive?.input.accel??0;}},wheelParameters:{coastBrake:nativeCoastBrake(WHEEL_FRICTION,h.mass,assets.vehicle.id===MODEL_RC_BANDIT?'rcBandit':'car'),wheelDamageEffect:.5,playerCollisions:false}},
+   tires:{velocityFrequency:1,playerControlled:true,vehicleGrip:{physicsStatus:false,get perfectHandling(){return CHEATS.isActive('perfectHandling');},extraPerfectHandling:false,extraHandlingNitros:false,isPlayerVehicle:true,vortex:assets.vehicle.id===MODEL_VORTEX,get vortexAccelerationBrakeStatus(){return self.hovercraftDrive?.input.accel??0;}},wheelParameters:{coastBrake:nativeCoastBrake(WHEEL_FRICTION,h.mass,wheelKind),wheelDamageEffect:.5,playerCollisions:false}},
    // Exact native collision material and adhesion matrix. DoBurstAndSoftGroundRatios sinks non-Rhino wheels on SAND surfaces
    // (less as CWeather::WetRoads rises), and the player's wet multiplier comes from the road's SURFINFO.DAT wet grip.
    resolveWheel:(wheel,contact,planeMaterial)=>{
@@ -1538,10 +1541,11 @@ export class WorldCar extends DrivableVehicle {
   * car by ApplyTurnForce(dir × stick × k × timestep, CoM + lever), k = 0.0007 (0.0025 for a monster truck) ×
   * min(1, 3000 / turnMass) × turnMass. The handbrake and left/right yaw it about its up axis; left/right with the gas
   * off roll it about its forward axis; up/down with the gas off pitch it. Each stops once that turn speed passes
-  * 0.02 a frame the same way. The driving-skill modifier (GetFatAndMuscleModifier) is a stub, taken as 1. */
+  * 0.02 a frame the same way. Monster trucks bypass CStats mode 14 (Android 0x6ac1dc, 0x6ac2a4). */
  private airControl(seconds:number,steer:number,handbrake:boolean){
   if(!this.occupied||this.audio.contactWheels!==0)return;
-  const k=(MONSTER_TRUCKS.has(this.modelId)?.0025:.0007)*Math.min(1,3000/this.turnMass)*this.turnMass,ts=seconds*50;
+  const torque=MONSTER_TRUCKS.has(this.modelId)?.0025:.0007*this.sim.playerCarAirControlModifier();
+  const k=torque*Math.min(1,3000/this.turnMass)*this.turnMass,ts=seconds*50;
   const r=this.car.body.rotation(),q=new Quaternion(r.x,r.y,r.z,r.w);
   const right=new Vector3(1,0,0).applyQuaternion(q),forward=new Vector3(0,0,-1).applyQuaternion(q),up=new Vector3(0,1,0).applyQuaternion(q);
   const w=this.car.body.angvel(),turn=new Vector3(w.x/50,w.y/50,w.z/50),updown=this.pad.steerUpDown??0,accelerate=!!this.pad.accelerate;
@@ -1772,10 +1776,12 @@ export class WorldCar extends DrivableVehicle {
   * `from` starts that search at a specified height. A deferred CREATE_CAR uses its own full-column lookup. */
  waitingForCollision=false;
  settleSpawnGround?:()=>boolean;
- private collisionWait:{seconds:number;reground:boolean;evenOccupied:boolean;from?:number;fromGhost?:boolean;approachHeight?:number}={seconds:0,reground:false,evenOccupied:false};
+ private collisionWait:{seconds:number;reground:boolean;evenOccupied:boolean;from?:number;fromGhost?:boolean;approachHeight?:number;missionSpawn?:boolean}={seconds:0,reground:false,evenOccupied:false};
  /** `evenOccupied`: the car waits with the player in it too (a script moved it); otherwise the player taking the
   * wheel ends the wait. */
- waitForCollision(reground:boolean,evenOccupied=false,from?:number){this.waitingForCollision=true;this.collisionWait={seconds:0,reground,evenOccupied,from};}
+ waitForCollision(reground:boolean,evenOccupied=false,from?:number,missionSpawn=false){
+  this.waitingForCollision=true;this.collisionWait={seconds:0,reground,evenOccupied,from,missionSpawn};
+ }
  private collisionArrived(seconds:number,checkNow=false){
   const w=this.collisionWait;w.seconds-=seconds;if(w.seconds>0&&!checkNow)return false;w.seconds=.5;
   const p=this.car.body.translation(),top=w.from??(w.reground?1000:p.y+2);
@@ -1796,6 +1802,12 @@ export class WorldCar extends DrivableVehicle {
    // Set down with its underside a little under the surface (a script's point at a kerb), the game's suspension lines,
    // which start above the wheels, push it up; the browser's would start under the surface, so it is set on it.
    const ground=top-hit.timeOfImpact,minZ=this.collisionBounds.min[2],bottom=p.y+minZ;
+   // QUARRY's Dumper has a 1.75 m collision box offset but stands 2.53 m
+   // above the road. The box can clear the center of a slope while its
+   // front tyres are buried. Align once, after SET_CAR_HEADING, and only
+   // if the script placed the bottom of the box on the road.
+   if(w.missionSpawn&&this.modelId===406&&!this.controlled&&!this.frozen&&this.recordingSlot<0&&
+      Math.abs(ground-bottom)<.05&&this.placeOnRoadProperly(this.sim.isScriptGround))return true;
    if(ground>bottom&&ground-bottom<WAITING_CAR_LIFT_LIMIT)this.car.body.setTranslation({x:p.x,y:ground-minZ,z:p.z},true);
   }
   return true;

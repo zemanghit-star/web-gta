@@ -683,16 +683,21 @@ multiplier of 2.5. Android groups the windscreen with the wings and uses 2.8 bef
 
 ## Parked car generators
 
-Every generator record spawned once per session, within 75 units, and never again. CCarGenerator::Process
-regenerates whenever its car is gone and the player is in range (CheckIfWithinRangeOfAnyPlayers: within 160 units
-and 50 high; during the start window, GenerateEvenIfPlayerIsCloseCounter, at any distance; otherwise only in the
-140 to 160 approach band, or at any distance for a force-spawn record, while the player heads toward it, and not
-while the generator waits for the player to get far away after a blockage or after he took the car), keeps at
-most 5 parked cars by day and 10 between 21:00 and 7:00 unless the record ignores the limit, and after the player
-drives the car off it waits a minute (m_nNextGenTime + 60000) and until he is out of range. The fleet now keeps
-that state per record (`generatorInRange`, `parkedCarLimit`, `generatorFlags` in `worldCarGenerators.ts`), so
-neighbourhoods refill as the player returns and the parked count follows the clock; the dev state's fleet shows
-`closeCounter` and `parkedLimit`.
+A parked vehicle can respawn after its previous owner drives away. The generator
+waits at least a minute and requires the player to leave its range. A blocked
+space also requires the player to move away before another attempt.
+
+Most generators check for an approaching player between 140 and 160 units
+away, with a maximum height difference of 50. A visible boat can spawn out to
+240 units. The initial nearby window and
+force-spawn flag allow closer placements. Boarding a train pauses parked
+vehicle generation and preserves the remaining nearby window, including in
+passenger coaches (Android 0x6c4348). Other traffic continues.
+
+The limit is five parked vehicles from 07:00 through 21:59 and ten overnight
+(Android 0x6c3310). A record can explicitly bypass this limit. Existing cars
+stay when the limit drops. The fleet exposes `closeCounter` and `parkedLimit`
+in the development build.
 
 ## Car alarms
 
@@ -3158,7 +3163,7 @@ ancestor (reVC), in `weapons/nativeFirstPerson.ts`.
   the player `CTaskSimpleJetPack` (reversed) unless he already wears one. It
   is not a toggle.
 - The task flies him on its own thrust, in native units a frame:
-  - The nominal 0.8 lift always runs, halved while braking. Gravity is a full
+  - Outside hover the nominal lift is 0.8, halved while braking. Gravity is a full
     0.008, so a coasting pack cannot hold him up; the ground does, until the
     thrust lifts him.
   - The forward key leans the thrust toward 75° at `0.9 ^ TimeStep` and adds
@@ -3177,8 +3182,13 @@ ancestor (reVC), in `weapons/nativeFirstPerson.ts`.
   - The camera aims the flight (`m_bUseMouse3rdPerson`, the PC's default
     control method). With the pad the standing player's walk axes would steer
     him through a stick heading instead; on foot the walk still steers here.
-    The hover brake is on the pad's look-behind button, which the PC's on-foot
-    keys do not carry, so `m_ThrustStop` never engages.
+  - Android `CPad::GetJetpackHover` (0x49d4c4) accepts both thrust buttons
+    or the paired look controls. Hold Jump and Sprint together on touch,
+    Space and Shift or Q and E on a keyboard, or Square and Cross or both
+    triggers on a pad. The two buttons must be held on the same device.
+    Hover cancels gravity, clears strafe and slows the flier by up to 0.004
+    per native step. `ProcessThrust` (0x681454, 0x681714) scales both lift
+    and braking by the mass that `ApplyMoveForce` (0x4a1160) divides out.
   - `CTaskSimpleJetPack::ProcessAnims` blends the idle animation while the
     pack carries him, and leaves him to `SetRealMoveAnim` on the ground.
   - Standing still, the exit-vehicle key drops the pack, which
@@ -3498,12 +3508,12 @@ Pinned gta-reversed 0076f9017b4aeef7433957ac2bd8b6988e9df166.
   - `CPed::ProcessControl` is a stub. Gravity and air resistance for peds
     follow its Vice City ancestor, which calls `CPhysical::ProcessControl`.
     Vice City's ped air resistance (0.4 / 70) is SA's 1/175.
-  - A blocked jump runs `CTaskSimpleHitHead` (reversed): HIT_WALL blends
-    in and CJ stands still until the clip ends.
-  - A climb jump shows CLIMB_jump while it plays in the air, as
-    `CTaskSimpleInAir` keeps it. The glide follows once it ends.
-  - Peds count in the climb-jump sphere, which `TestSphereAgainstWorld`
-    leaves out.
+  - After a missed hold, both CJ and scripted NPCs check overhead clearance
+    (Android 0x67c838, 0x67c94c). A blocked jump plays HIT_WALL until
+    the clip ends or a new command interrupts it (0x67d388, 0x6506a4).
+  - A wall in the forward probe launches the ped straight up. CLIMB_jump
+    reduces gravity by 35% until the glide takes over (0x67cca4, 0x67b114).
+    Other peds block the overhead test and are excluded from the forward probe.
 - The previous browser jump was tuned: 6.6 m/s against 19.6 m/s² (a
   1.11-unit hop). It kept only the ground speed at the press, steered with 8%
   of the stick in the air, and dropped the ground speed off ledges.
@@ -3564,17 +3574,28 @@ Pinned gta-reversed 0076f9017b4aeef7433957ac2bd8b6988e9df166.
     and their root offsets match the hold offsets above.
   - `GetCameraTargetPos` moves the camera's follow point with the body
     during CLIMB_Pull, CLIMB_Stand and CLIMB_jump_B.
+  - Android's movement stick drops a grip past one quarter travel down
+    (0x49f194). Widget 167 also reads a connected controller (0x506cec).
+    Auto Climb accepts forward travel beyond half. A lighter touch beyond
+    one quarter up works if the stick is less than 0.4 radians to either
+    side of vertical, excluding exactly zero (0x49f0b8).
+  - A double tap on Sprint or Swim asks for a jump (Android 0x49f318,
+    0x49f418). The 330 ms window starts with the first press. The input
+    comes from the touch button and leaves keyboard and pad sprint alone.
+  - Android 2.11.311 reads player fat for climb reach unless swimming
+    (0x67ffe0). The launch loses one row of holds above 400 and another
+    above 800. In midair the first row is always out of reach. The playing
+    pull, stand and vault clips sample fat and muscle as they start (0x67e704).
 - Known differences:
-  - `CStats::GetFatAndMuscleModifier` is a retail stub. The browser uses the
-    values for an unmodified body: 0 for STAT_MOD_0 (no reach restriction)
-    and 1 for STAT_MOD_1 (climb clip speed).
   - The quarter-of-the-gap ease is per frame. The browser steps at 60 Hz
     and applies it at the PC frame limiter's 30 fps rate.
   - Entities come from a physics query rather than the sector lists, so
     their order can differ. The hold chosen between two candidates can
     depend on that order.
-  - Physical climb entities are not grabbed: moving objects, boats while
-    swimming, stopped trains. Objects with object.dat's hanging response
+  - Swimmers can grab boats. Trains below 0.1 units per step can be
+    grabbed and release the hold above that speed. Script objects support
+    a grip while static or while collision force is disabled. A grip follows
+    the object's orientation and position. Objects with object.dat's hanging response
     (infinite mass) are left out of every scan, as in the game.
   - The triangle surface under a contact comes from a ray toward the
     contact point.
@@ -12827,9 +12848,9 @@ Bugs and mission gaps closed one at a time against the iOS executable (Google61/
   and TASK_AIM_GUN_AT stand), which is where the flag would otherwise matter.
 - TASK_CLIMB and TASK_JUMP (CTaskComplexJump with its forced or disabled climb) run for script peds, alone or as a sequence
   step (SWEET7's cemetery wall, SMOKE2, WUZI5, MUSIC5, RIOT2; 43 uses). The jump launches as CTaskSimpleJump does (4.5 up, or
-  8.5 for TASK_JUMP's high jump, and 0.1 a frame forward), tests for a climb at the launch and every frame of the glide
-  (CTaskSimpleInAir, while the fall is under 0.2 a frame and the ped still moves), and climbs the hold with the player's
-  CTaskSimpleClimb on the ped's own CLIMB_* clips. A vault ends the jump (CLIMB_FINISHED_V clears bIsInTheAir); an abort
+  8.5 for a high jump, and 0.1 a frame forward). Only TASK_CLIMB lets an NPC grab a ledge, and only outdoors at
+  takeoff (Android 0x42a7ec, 0x43afd4, 0x67d6ac and 0x67c770). The glide checks for a hold only for a player
+  (0x67b5a0). A successful climb plays the ped's own CLIMB_* clips. A vault ends the jump (CLIMB_FINISHED_V clears bIsInTheAir). An abort
   falls on through CTaskComplexInAirAndLand. A ped's fall now goes into FALL_FALL only with nothing within CTaskSimpleInAir's
   4-unit line under its centre, as the player's does, so a drop off a wall lands with FALL_LAND, not a collapse.
 - The same orders now run on CJ. `TASK_CLIMB` forces the existing ledge task without pad input, while `TASK_JUMP`

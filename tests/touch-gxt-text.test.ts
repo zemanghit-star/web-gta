@@ -308,3 +308,44 @@ test('the quarry timed replay names Cancel on touch and R3 for a paired controll
  setControlNaming({vehicle:false,keys:true});expect(help()).toContain('Press 2');
  setControlNaming({keys:false,pad:'playstation'});expect(help()).toContain('Press R3');
 });
+
+test('the casino rooftop offers the parachute gesture for touch and the Fire control otherwise',()=>{
+ const text=new NativeText(pc),hint=()=>text.get('HM9_24');
+ text.loadMissionText('HEIST9');
+ const keyboard=hint();
+ expect(keyboard).toContain('~k~~PED_FIREWEAPON~');
+ setTouchText(TOUCH_GXT_TEXT);useTouchControlNames(true);
+ expect(hint()).toContain('Double tap the center');
+ setControlNaming({keys:true});expect(hint()).toBe(keyboard);
+ setControlNaming({keys:false,pad:'xbox'});expect(hint()).toBe(keyboard);
+});
+
+test('Burn and Lap instructions and lap numbers match the touch course',()=>{
+ const text=new NativeText(pc);
+ text.loadMissionText('DS');
+ const read=()=>[text.get('DS1_29'),text.get('DS1_73')];
+ const desktop=read();
+ expect(desktop[0]).toContain('5 laps');
+ expect(desktop[1]).toBe('Lap ~1~ of 5');
+ setTouchText(TOUCH_GXT_TEXT);useTouchControlNames(true);
+ expect(read()).toEqual(desktop.map(s=>s.replace('5','3')));
+ setControlNaming({keys:true});
+ expect(read()).toEqual(desktop);
+});
+
+test('Alley Oop only advertises pitch with the two-axis stick',()=>{
+ const text=new NativeText(pc);
+ text.loadMissionText('DS');
+ const hint=()=>gxtHudText(text.get('DS1_33')),original=text.get('DS1_33');
+ setTouchText(TOUCH_GXT_TEXT);
+ useTouchControlNames(true,'stick');
+ expect(hint()).toContain('Release GAS');
+ expect(hint()).toContain('STICK up or down');
+ for(const steering of ['arrows','tilt'] as const){
+  useTouchControlNames(true,steering);
+  expect(hint()).toContain(steering==='arrows'?'ARROWS':'TILT');
+  expect(hint()).not.toMatch(/STICK|pitch/);
+ }
+ setControlNaming({keys:true});expect(text.get('DS1_33')).toBe(original);
+ setControlNaming({keys:false,pad:'xbox'});expect(text.get('DS1_33')).toBe(original);
+});

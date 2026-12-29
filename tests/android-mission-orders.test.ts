@@ -41,7 +41,7 @@ function fixture(id:number,host:Partial<ScmWorldCommands>={},touch=false){
 }
 
 test.each([false,true])('scripted scenes poll Skip on touch and Cross on desktop (touch %s)',touch=>{
- for(const [id,count] of [[50,2],[54,2],[59,6],[61,8],[84,1],[85,22],[86,4],[95,19],[96,5],[97,3],[101,36],[104,7],[107,6]]){
+ for(const [id,count] of [[50,2],[54,2],[59,6],[61,8],[74,1],[84,1],[85,22],[86,4],[95,19],[96,5],[97,3],[101,36],[104,7],[107,6]]){
   const {start,end}=header.missions[id];
   const sites=decodeScmInstructions(file,start,end).filter(i=>i.opcode===0xe1&&i.parameters[1].value===16)
    .map(i=>i.offset-start).filter(at=>{
@@ -338,6 +338,112 @@ test('N.O.E. waits for the Rustler, then sets health before the original heading
  expect(events).toEqual([[1234,2000],[1234,180]]);
 });
 
+test.each([false,true])('Firefighter and Vigilante use the correct result and payout styles (touch %s)',touch=>{
+ for(const [id,offset,key,source,value,ms,desktop,mobile] of [
+  [123,3410,'F_PASS1',0,-1,5000,5,6],
+  [123,3457,'REWARD',79,350,6000,6,5],
+  [123,10430,'REWARD',79,750,6000,7,5],
+  [124,5633,'A_TIME',63,36,4000,6,1],
+  [124,14222,'C_PASS',54,8,5000,5,4],
+ ] as const){
+  const {runtime,t,run}=fixture(id,{},touch);
+  if(source)t.locals.setInt32(source*4,value,true);
+  run(offset);
+  const {big}=runtime.game.messages;
+  const message=big[(touch?mobile:desktop)-1][0];
+  expect(message).toMatchObject({key,visibleTime:ms});
+  expect(message?.numbers[0]).toBe(value);
+  expect(big[(touch?desktop:mobile)-1][0]).toBeUndefined();
+ }
+});
+
+test.each([false,true])('school previews fade in and hand control to the course at the right speed (touch %s)',touch=>{
+ for(const [id,preview,exits] of [[71,1713,[3304,3661]],[119,1441,[2136]],[120,734,[1639]]] as const){
+  const fade=vi.fn();
+  const {run}=fixture(id,{fade},touch);
+  run(preview);
+  expect(fade).toHaveBeenCalledWith(touch?1000:500,1,0);
+  for(const exit of exits){
+   fade.mockClear();
+   run(exit);
+   expect(fade).toHaveBeenCalledWith(touch?150:500,0,0);
+  }
+ }
+});
+
+test.each([false,true])('The 180 places all five cones on the correct turn radius (touch %s)',touch=>{
+ const {t,runtime,run}=fixture(71,{},touch);
+ const cones=Array.from({length:5},(_,index)=>{
+  const cone=runtime.game.objects.create(1238,{x:0,y:0,z:0},{external:false,missionCleanup:true});
+  t.writeInt({type:2,value:804+4*index},cone.handle);
+  return cone;
+ });
+ run(36786);
+ run(36796);
+ t.writeFloat({type:2,value:1120},10);
+ t.writeFloat({type:2,value:1124},20);
+ t.scriptSpace.set([1,0,4,0],t.base+37122);
+ t.ip=t.base+36861;t.run(0,200);
+ for(const [index,cone] of cones.entries()){
+  const angle=(120+30*index)*Math.PI/180,radius=touch?8.8:6;
+  expect(cone.position.x).toBeCloseTo(10+Math.sin(angle)*radius,4);
+  expect(cone.position.y).toBeCloseTo(20+Math.cos(angle)*radius,4);
+ }
+});
+
+test.each([false,true])('The 90 parks both Banshees either side of the gap (touch %s)',touch=>{
+ const createCar=vi.fn().mockReturnValueOnce(10).mockReturnValueOnce(11).mockReturnValueOnce(12);
+ const freezeVehiclePosition=vi.fn();
+ const {t}=fixture(71,{createCar,freezeVehiclePosition,setVehicleHeading:()=>{}},touch);
+ t.writeFloat({type:2,value:1020},-2048);
+ t.writeFloat({type:2,value:1024},-100);
+ t.writeFloat({type:2,value:1028},35);
+ t.scriptSpace.set([1,0,4,0],t.base+13652);
+ t.ip=t.base+13473;t.run(0,20);
+ const offset=touch?7:6;
+ expect(createCar.mock.calls.map(call=>call.slice(0,4))).toEqual([
+  [429,-2048+offset,-175,35],[429,-2048-offset,-175,35],[429,-2048,-100,35]
+ ]);
+ expect(freezeVehiclePosition.mock.calls).toEqual([[10,true],[11,true]]);
+});
+
+test.each([false,true])('Burn and Lap announces and scores the final crossing while still moving (touch %s)',touch=>{
+ let stopped=false;
+ const {t,run}=fixture(71,{vehicleIsStopped:()=>stopped},touch);
+ // Pause after either branch of the real stop OR lap-count condition.
+ const score=11166,drive=11920;
+ for(const at of [score,drive])t.scriptSpace.set([1,0,4,0],t.base+at);
+ const laps=touch?3:5;
+ for(const completed of [1,2,3,4,5]){
+  t.writeInt({type:2,value:1016},completed);
+  run(11072);expect(t.condition).toBe(completed<laps-1);
+  for(stopped of [false,true]){
+   t.ip=t.base+11143;t.run(0,5);
+   expect(t.ip-t.base-4).toBe(stopped||completed===laps?score:drive);
+  }
+  run(11255);expect(t.condition).toBe(completed<laps);
+ }
+});
+
+test.each([false,true])('Wheelie Weave scores the centre of its highlighted box (touch %s)',touch=>{
+ const highlightArea=vi.fn(),car={x:-2048,y:-200,z:35};
+ const {t,run}=fixture(71,{highlightArea,pedVehicle:()=>12,pedPosition:()=>car,vehiclePosition:()=>car},touch);
+ t.writeFloat({type:2,value:1220},car.x);
+ t.writeFloat({type:2,value:1224},-200);
+ t.writeFloat({type:2,value:1028},car.z);
+ t.scriptSpace.set([1,0,4,0],t.base+16191);
+ const target=touch?-190:-200;
+ for(car.y of [-200,-190,target-3]){
+  run(15860);
+  expect(highlightArea).toHaveBeenLastCalledWith(expect.any(Number),{...car,y:target},4);
+  expect(t.condition).toBe(Math.abs(car.y-target)<=4);
+  t.ip=t.base+16031;t.run(0,20);
+  expect(t.readInt({type:2,value:1068})).toBe(car.y===target?100:car.y===target-3?78:0);
+  expect(t.readFloat({type:2,value:1024})).toBe(-200);
+  expect(t.readFloat({type:2,value:1224})).toBe(-200);
+ }
+});
+
 test.each([false,true])('driving school advances the preview and unlock together after lesson 11 (touch %s)',touch=>{
  const {t}=fixture(71,{},touch);
  const unlock={type:2,value:212},selection={type:2,value:988},preview={type:3,value:50};
@@ -559,6 +665,29 @@ test.each([false,true])('HEIST3 retains the mobile model between scenes and time
  expect(runtime.game.help).toMatchObject({message:'HEI3_95',permanent:!touch});
  run(23156);
  expect(released.at(-1)).toBe(178);
+});
+
+test.each([false,true])('the Cop Wheels introduction and depot gun mount yield once on mobile (touch %s)',touch=>{
+ for(const [id,at,local,value,delay] of [[99,3850,275,-99,1000],[100,6786,152,1,100]]){
+  const {runtime,t}=fixture(id,{},touch);
+  const next=decodeScmInstruction(runtime.scriptSpace,t.base+at).end;
+  runtime.scriptSpace.set([1,0,4,0],next);
+  t.ip=t.base+at;
+  expect(t.run(200,2)).toBe('waiting');
+  expect(t.locals.getInt32(local*4,true)).toBe(value);
+  if(touch){
+   expect(t.ip).toBe(next);
+   expect(t.run(200+delay-1)).toBe('waiting');
+   expect(t.ip).toBe(next);
+   expect(t.run(200+delay,1)).toBe('waiting');
+  }
+  expect(t.ip).toBe(next+4);
+  if(id===99){
+   // A later tick skips the introduction and reaches the merge without sleeping.
+   t.ip=t.base+3736;expect(t.run(2000,4)).toBe('waiting');
+   expect(t.ip).toBe(next+4);expect(t.wakeTime).toBe(2000);
+  }
+ }
 });
 
 test('HEIST3 changes driving style on the route and each leg without changing speed',()=>{
@@ -921,6 +1050,38 @@ test('R3 offers widget 70 only during the fourteen start and release reads',()=>
  expect(runtime.game.pads.sideMission).toBeUndefined();
 });
 
+test.each([false,true])('QUARRY job two detonates the last barrel beyond twenty metres with the platform blast (%s)',touch=>{
+ const addExplosion=vi.fn(),point={x:632,y:810,z:-44};
+ let distance=20;
+ const {t,runtime}=fixture(118,{addExplosion,pedPosition:()=>({...point,x:point.x+distance})},touch);
+ const objects=runtime.game.objects;
+ const barrel=objects.create('KB_BARREL',point,{external:false,missionCleanup:true});
+ t.locals.setInt32(104*4,barrel.handle,true);
+ runtime.scriptSpace.set([1,0,4,0],t.base+9408);
+ t.ip=t.base+9278;t.run(10);
+ expect(addExplosion).not.toHaveBeenCalled();
+ expect(objects.exists(barrel.handle)).toBe(true);
+ distance=21;
+ t.ip=t.base+9278;t.run(20);
+ expect(addExplosion).toHaveBeenCalledWith(632,810,-44,touch?10:7);
+ expect(objects.exists(barrel.handle)).toBe(false);
+ expect(t.locals.getInt32(35*4,true)).toBe(99);
+});
+
+test.each([false,true])('QUARRY job two moves only the fourth barrel on touch (%s)',touch=>{
+ const {run,t,runtime}=fixture(118,{modelBaseOffset:()=>.5},touch);
+ const barrels=[22573,22607,22641,22675].map((at,n)=>{
+  t.locals.setInt32(50*4,n,true);run(at);
+  const o=runtime.game.objects.at(t.locals.getInt32((101+n)*4,true));
+  expect(o.model).toBe('KB_BARREL');
+  return [o.position.x,o.position.y,o.position.z];
+ });
+ const fourth=touch?[664,847]:[675.7952,841.8704];
+ const expected=[[817.0658,865.5903,11.0469],[714.5327,920.0583,-19.6787],[632.2825,895.8612,-43.9534],[...fourth,-43.9609]];
+ for(const [i,coords] of expected.entries())for(const [j,v] of coords.entries())
+  expect(barrels[i][j]).toBeCloseTo(v+(j===2?.5:0),3);
+});
+
 test.each([[118,1565],[118,1681],[121,964],[122,8305],[122,11151],[123,6132],[123,8500],[124,19074],[125,7980],[126,2128],[127,4132],[131,2923]])(
  'Cancel follows the right-stick read in job %i at +%i',(id,at)=>{
   for(const touch of [false,true]){
@@ -1016,6 +1177,20 @@ test.each([[122,8311,8318,8325],[122,11157,11164,11171],[123,6138,6145,6152],[12
   }
  });
 
+test.each([false,true])('Freight carries the station bonus into the timer and shows the right banners (touch %s)',touch=>{
+ const {runtime,run,t}=fixture(126,{},touch);
+ t.writeInt({type:2,value:652},2); // Level 2
+ t.locals.setInt32(127*4,12000,true);
+ t.locals.setInt32(34*4,60000,true);
+ const cash=runtime.game.money;
+ for(const at of [2458,2466,2473,2481,2500])run(at);
+ expect(runtime.game.money-cash).toBe(240);
+ expect(runtime.game.messages.big[0][0]?.key).toBe('FREI_07');
+ for(const at of [2548,2556,2564,2583,2608,2620])run(at);
+ expect(t.readInt({type:2,value:32952})).toBe(72000);
+ expect(runtime.game.messages.big[5][0]?.key).toBe(touch?undefined:'FREI_05');
+});
+
 test.each([[126,2145,2773],[127,37316,37455]])('job %i resumes its touch cancellation after 100 ms',(id,at,next)=>{
  const {t}=fixture(id,{},true);
  t.ip=t.base+at;t.run(500,1);
@@ -1023,6 +1198,26 @@ test.each([[126,2145,2773],[127,37316,37455]])('job %i resumes its touch cancell
  expect(t.ip).toBe(t.base+next);
  expect(t.missionOrders?.has(at)).toBe(true);
  expect(fixture(id).t.missionOrders?.has(at)).toBeFalsy();
+});
+
+test.each([
+ // mode, school completed, desert stage, already unlocked, eligible
+ ['touch',1,0,0,true],['restore',1,3,0,true],['touch',0,9,0,false],['touch',1,9,1,false],
+ ['desktop',1,3,0,false],['desktop',1,4,0,true],['modified',1,3,0,false],
+] as const)('MOB_SF race invitation on %s with school %i, desert %i and unlock %i',(mode,school,stage,unlock,eligible)=>{
+ const {runtime}=ScmRuntime.load(file);
+ runtime.touchControls=mode!=='desktop';
+ const bytes=runtime.scriptSpace,g=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+ if(mode==='modified')bytes[185153]^=1;
+ const t=mode==='restore'?runtime.replaceMainThreads([{id:95,ip:183112}])[0]:runtime.start(183092).thread;
+ g.setInt32(344,school,true);g.setInt32(2372,stage,true);g.setInt32(5592,unlock,true);
+ // Pause on the ringing routine or the next caller.
+ bytes.set([1,0,4,0],191599);bytes.set([1,0,4,0],184185);
+ t.ip=183973;t.run(0);
+ expect(t.ip).toBe(eligible?191603:184189);
+ expect(g.getInt32(5648,true)).toBe(eligible?32:0);
+ expect(g.getInt32(5592,true)).toBe(unlock);
+ expect(g.getInt32(2372,true)).toBe(stage);
 });
 
 test.each([
@@ -1060,4 +1255,244 @@ test.each(['desktop','modified','ineligible'])('MOB_RAN leaves the %s branch int
  expect(t.ip).toBe(191603);
  expect(globals.getInt32(5468,true)).toBe(0);
  expect(globals.getInt32(5648,true)).toBe(mode==='ineligible'?3:2);
+});
+
+test('HEIST9 keeps the roller door aligned with the forks after releasing Lift on touch',()=>{
+ for(const [touch,axis,offset,y,tracks] of [
+  [false,0,.8,1573,false],[false,128,.8,1573,true],[true,0,.8,1574,false],
+  [true,0,0,1573,true],[true,0,.8,1573,true],[true,0,1.5,1573,true],[true,128,.8,1573,true],
+ ] as const){
+  const {t,runtime}=fixture(101,{getCarMovingComponentOffset:()=>offset},touch);
+  const door=runtime.game.objects.create(1337,{x:2220,y:1572,z:1002},{external:false,missionCleanup:true});
+  t.writeInt({type:3,value:46},17);t.writeInt({type:3,value:49},door.handle);
+  t.writeFloat({type:3,value:287},180);t.writeFloat({type:2,value:296},y);
+  t.writeFloat({type:2,value:31752},1001.6+offset); // +12763…+12771
+  runtime.game.pads.pads[0].rightStickY=axis;
+  // Run the heading, bay position, stick and door commands up to the audio cues.
+  for(const at of [12941,12981,13014])runtime.scriptSpace.set([1,0,4,0],t.base+at);
+  t.ip=t.base+12789;t.run(0,24);
+  expect(door.position.z).toBeCloseTo(tracks?1001.5+offset:1002,3);
+ }
+});
+
+test.each([false,true])('ZERO1 totals each antenna and offers the rooftop briefing skip on touch (%s)',touch=>{
+ let skip=false;
+ const {t,runtime}=fixture(72,{isCutsceneSkipButtonBeingPressed:()=>skip},touch);
+ const stop=(at:number)=>runtime.scriptSpace.set([1,0,4,0],t.base+at);
+ stop(884);t.ip=t.base+692;t.run(10);
+ const health=touch?40:25;
+ expect([331,332,333,334].map(n=>t.locals.getInt32(n*4,true))).toEqual(Array(4).fill(health));
+ expect(t.readInt({type:2,value:29684})).toBe(4*health);
+ stop(4660);t.ip=t.base+3272;t.run(20);
+ expect(t.offersSceneSkip).toBe(touch);
+ if(touch)skip=true;
+ else t.ip=t.base+4656;
+ t.run(30);
+ expect(t.ip-t.base).toBe(4664);
+ expect(t.offersSceneSkip).toBe(false);
+});
+
+test('ZERO1 checks Skip after the closing dialogue waits and clears only the two specified prints',()=>{
+ let pressed=false;
+ const clearMissionAudio=vi.fn();
+ const {t,runtime}=fixture(72,{isCutsceneSkipButtonBeingPressed:()=>pressed,clearMissionAudio},true);
+ for(const at of [15788,15880,15941,16098,16168,16235,16305,16588,16725,16953]){
+  const op=decodeScmInstruction(runtime.scriptSpace,t.base+at);
+  const stop=op.name==='GOTO'?t.base-Number(op.parameters[0].value):op.end;
+  runtime.scriptSpace.set([1,0,4,0],stop);
+  runtime.game.messages.addMessageJump('ZER1_FA',10000,1,true,0);
+  t.locals.setInt32(177*4,0,true);
+  pressed=false;t.ip=t.base+at;t.run(at*2);
+  expect(t.offersSceneSkip,String(at)).toBe(true);
+  expect(t.locals.getInt32(177*4,true)).toBe(0);
+  expect(clearMissionAudio).not.toHaveBeenCalled();
+  pressed=true;t.ip=t.base+at;t.run(at*2+1);
+  expect(t.locals.getInt32(177*4,true)).toBe(10);
+  expect(clearMissionAudio).toHaveBeenCalledWith(1);
+  expect(runtime.game.messages.briefs[0]?.key).toBe(at===15941||at===16168?undefined:'ZER1_FA');
+  clearMissionAudio.mockClear();
+ }
+});
+
+test.each([false,true])('ZERO2 charges a separate moving-plane fuel cost only on touch (%s)',touch=>{
+ for(const leg of [2928,7193])for(const speed of [1,1.25])for(const throttle of [false,true]){
+  const vehicleSpeed=vi.fn(()=>speed);
+  const {t,runtime}=fixture(73,{vehicleSpeed},touch);
+  const stop=(at:number)=>runtime.scriptSpace.set([1,0,4,0],t.base+at);
+  const counter=()=>t.readInt({type:2,value:29692});
+  stop(702);t.ip=t.base+685;t.run(10);
+  expect(counter()).toBe(touch?169:100);
+  t.writeInt({type:3,value:34},51);
+  t.locals.setFloat32(59*4,900,true);t.locals.setFloat32(60*4,1000,true);
+  runtime.game.pads.pads[0].cross=throttle?255:0;
+  stop(leg===2928?2989:7262);
+  t.ip=t.base+leg;t.run(20,30,1);
+  const drained=(touch&&speed>1?10:0)+(throttle?20:0);
+  expect(t.locals.getFloat32(59*4,true)).toBe(900-drained);
+  expect(counter()).toBe(drained?(900-drained)/10:touch?169:100);
+  expect(vehicleSpeed).toHaveBeenCalledTimes(touch||leg===7193?1:0);
+ }
+});
+
+test('ZERO2 gives each courier vehicle half a second to settle and checks it twice on touch',()=>{
+ const setVehicleProofs=vi.fn(),createRandomCharInCar=vi.fn(()=>51);
+ let dead=false;
+ const {t,runtime,give}=fixture(73,{setVehicleProofs,createRandomCharInCar,vehicleExists:h=>h===84,vehicleIsDeadForScript:()=>dead},true);
+ const stop=(at:number)=>runtime.scriptSpace.set([1,0,4,0],t.base+at);
+ t.writeInt({type:3,value:129},2);t.writeInt({type:3,value:48},84);
+ stop(1600);stop(1751);
+ t.ip=t.base+1565;t.run(100);
+ expect(setVehicleProofs).toHaveBeenCalledWith(84,{bullet:false,fire:true,explosion:true,collision:false,melee:false});
+ expect(t.ip-t.base).toBe(1584);
+ t.run(599);expect(createRandomCharInCar).not.toHaveBeenCalled();
+ dead=true;t.run(600);expect(createRandomCharInCar).not.toHaveBeenCalled();
+ dead=false;t.ip=t.base+1584;t.run(601);
+ expect(createRandomCharInCar).toHaveBeenCalledWith(84,'driver');
+ dead=true;t.ip=t.base+1728;t.run(602);expect(give).not.toHaveBeenCalled();
+ dead=false;t.ip=t.base+1728;t.run(603);expect(give).toHaveBeenCalledOnce();
+});
+
+test.each([false,true])('ZERO2 skips the desktop-only rudder message on touch (%s)',touch=>{
+ const {run,runtime}=fixture(73,{},touch);
+ run(3134);
+ expect(runtime.game.help.message).toBe(touch?'':'ZER2_2');
+});
+
+test.each([3308,4733,6501,8277,9870,11606])('Bike School touch results +%i offer Back except on the sixth certificate',at=>{
+ for(const touch of [true,false]){
+  const {t,runtime}=fixture(120,{},touch),pads=runtime.game.pads;
+  pads.pads[0].triangle=255;
+  // Bound both ways out of the results screen before the redraw.
+  for(const end of [at+31,at+38])runtime.scriptSpace.set([1,0,4,0],t.base+end);
+  for(const unlocked of [true,false]){
+   const reads=pads.reads(0,15),back=!unlocked||touch&&at!==11606;
+   t.locals.setInt32(59*4,unlocked?2:0,true);
+   t.locals.setInt32(48*4,0,true);
+   t.ip=t.base+at-11;t.run(unlocked?0:1);
+   expect(pads.reads(0,15)-reads).toBe(back?1:0);
+   expect(t.locals.getInt32(48*4,true)).toBe(back?2:0);
+  }
+ }
+});
+
+test.each([[true,4],[false,4],[true,5],[true,6]] as const)('Bike School touch=%s unlocked=%i checks the matching records and medals',(touch,unlocked)=>{
+ const {t,runtime}=fixture(120,{},touch);
+ const set=(at:number,v:number)=>t.writeInt({type:2,value:at},v);
+ const get=(at:number)=>t.readInt({type:2,value:at});
+ const mobile=touch&&unlocked===4;
+ set(8648,unlocked);
+ for(const at of [1540,9823,12526])runtime.scriptSpace.set([1,0,4,0],t.base+at);
+ t.locals.setInt32(37*4,4,true);
+ set(1084,69);
+ t.ip=t.base+9739;t.run(0);
+ expect(get(8680)).toBe(0);expect(get(8648)).toBe(unlocked);
+ set(1084,70);
+ t.ip=t.base+9739;t.run(1);
+ expect(get(8680)).toBe(+mobile);
+ expect(get(8648)).toBe(!touch?5:unlocked);
+ expect(t.locals.getInt32(37*4,true)).toBe(!touch?5:4);
+ set(8680,0);
+ for(const at of [8664,8668,8656,8672])set(at,70);
+ for(const missing of [8664,8668,8656,8672]){
+  set(missing,69);
+  t.ip=t.base+1480;t.run(2);
+  expect(get(8680)).toBe(0);
+  set(missing,70);
+ }
+ t.ip=t.base+1480;t.run(3);
+ expect(get(8680)).toBe(+mobile);
+ set(8660,70);set(8676,70);
+ t.ip=t.base+1480;t.run(4);
+ expect(get(8680)).toBe(1);
+ for(const offset of [0,4,8]){
+  for(const at of [8684,8696,8708,8720])set(at+offset,1);
+  t.ip=t.base+12052;t.run(5);
+  expect(get(8756+offset)).toBe(+mobile);
+ }
+ for(const at of [8732,8744])for(const offset of [0,4,8])set(at+offset,1);
+ t.ip=t.base+12052;t.run(6);
+ for(const at of [8756,8760,8764])expect(get(at)).toBe(1);
+});
+
+test.each([false,true])('Boat School introduces reverse at launch only on touch (%s)',touch=>{
+ const {run,runtime,t}=fixture(119,{},touch);
+ t.locals.setInt32(32*4,100,true);
+ run(2964);
+ expect(t.locals.getInt32(32*4,true)).toBe(0);
+ expect(runtime.game.help.message).toBe(touch?'BOAT_A5':'');
+ runtime.game.help.set(undefined,true,false,false,runtime.game.messages);
+ run(3210);
+ expect(runtime.game.help.message).toBe(touch?'':'BOAT_A5');
+});
+
+test.each([[2852,2971],[4372,4456],[7150,7250],[11485,11656],[13448,13555]])(
+ 'Boat School +%i starts on either pedal and adds motion above one on touch',(at,wait)=>{
+  for(const touch of [false,true]){
+   let speed=0;
+   const vehicleSpeed=vi.fn(()=>speed);
+   const {t,runtime}=fixture(119,{vehicleSpeed},touch);
+   const start=at+23,pad=runtime.game.pads.pads[0];
+   t.locals.setInt32(37*4,42,true);
+   for(const end of [start,wait])runtime.scriptSpace.set([1,0,4,0],t.base+end);
+   function check(now:number,value:number,button?:'square'|'cross'){
+    speed=value;pad.cross=button==='cross'?255:0;pad.square=button==='square'?255:0;
+    t.ip=t.base+at;t.run(now);
+    return t.ip-t.base-4;
+   }
+   expect(check(0,1)).toBe(wait);
+   expect(check(1,1.01)).toBe(touch?start:wait);
+   if(touch){
+    expect(vehicleSpeed).toHaveBeenCalledWith(42);
+    expect(t.locals.getFloat32(49*4,true)).toBe(Math.fround(1.01));
+   }else expect(vehicleSpeed).not.toHaveBeenCalled();
+   expect(check(2,0,'cross')).toBe(start);
+   expect(check(3,0,'square')).toBe(start);
+  }
+ });
+
+test('touch Driving School starts timing on motion above one without either pedal',()=>{
+ for(const [touch,speed,expected] of [[true,1,31533],[true,1.01,31302],[false,2,31533]] as const){
+  const {t,runtime}=fixture(71,{},touch);
+  for(const at of [31302,31533])runtime.scriptSpace.set([1,0,4,0],t.base+at);
+  new DataView(runtime.scriptSpace.buffer,runtime.scriptSpace.byteOffset).setFloat32(1000,speed,true);
+  t.ip=t.base+31258;t.run(0);
+  expect(t.ip-t.base).toBe(expected+4);
+ }
+});
+
+test('the touch Driving School 360 waits for stable velocity after pedal release, or timeout',()=>{
+ const velocity={x:1,y:0,z:0};
+ const getCarSpeedVector=vi.fn(()=>velocity);
+ const {t,runtime}=fixture(71,{getCarSpeedVector},true);
+ const g=new DataView(runtime.scriptSpace.buffer,runtime.scriptSpace.byteOffset);
+ g.setInt32(792,42,true);
+ for(const at of [4863,5384])runtime.scriptSpace.set([1,0,4,0],t.base+at);
+ function pass(remaining=1000){
+  g.setInt32(1012,remaining,true);
+  t.ip=t.base+4833;t.run(100);
+  return t.ip-t.base-4;
+ }
+ expect(pass()).toBe(5384);
+ expect(getCarSpeedVector).toHaveBeenCalledWith(42);
+ velocity.y=.25;
+ expect(pass()).toBe(5384);
+ velocity.z=.5;
+ expect(pass()).toBe(5384);
+ expect(pass()).toBe(4863);
+ velocity.x=2;
+ expect(pass(0)).toBe(4863);
+ expect(fixture(71).t.missionOrders?.has(4833)).toBeFalsy();
+});
+
+test.each([false,true])('ZERO4 separates Magnet from Cancel and retires its desktop camera hint on touch (%s)',touch=>{
+ const {run,t,runtime}=fixture(74,{},touch);
+ const pad=runtime.game.pads.pads[0];
+ pad.circle=255;
+ run(20574);expect(t.condition).toBe(true);
+ run(23634);expect(t.condition).toBe(false);
+ expect(runtime.game.pads.sideMission).toBe(touch?'cancel':undefined);
+ pad.circle=0;pad.rightShock=255;
+ run(20574);expect(t.condition).toBe(false);
+ run(23634);expect(t.condition).toBe(touch);
+ run(10869);expect(runtime.game.help.message).toBe(touch?'':'Z4_H22');
 });

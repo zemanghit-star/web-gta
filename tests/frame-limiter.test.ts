@@ -1,5 +1,5 @@
 import {expect,test} from 'vitest';
-import {frameDue,migrateDisplaySettings,parseDisplaySettings,FRAME_LIMITER_FPS,MENU_FPS} from '../src/core/frameLimiter';
+import {frameDue,parseDisplaySettings,FRAME_LIMITER_FPS,MENU_FPS} from '../src/core/frameLimiter';
 test('the limiter draws every second 60 Hz frame at 30 fps, every fourth at 120 Hz, and every frame without a cap',()=>{
  expect(FRAME_LIMITER_FPS).toBe(30);expect(MENU_FPS).toBe(10);
  const pacer={lastDrawn:0};let drawn=0;
@@ -18,7 +18,7 @@ test('a stall resynchronises the grid instead of drawing a burst of catch-up fra
  expect(frameDue(pacer,1510,30)).toBe(false);
  expect(frameDue(pacer,1534,30)).toBe(true);
 });
-test('display settings default to uncapped rendering and subtitles on and the radar\'s map and blips, and reject junk',()=>{
+test('display settings default to the limiter off and subtitles on and the radar\'s map and blips, and reject junk',()=>{
  expect(parseDisplaySettings(null)).toEqual({frameLimiter:false,subtitles:true,radarMode:'map',resolution:'high',dynamicResolution:true});
  expect(parseDisplaySettings({frameLimiter:false})).toEqual({frameLimiter:false,subtitles:true,radarMode:'map',resolution:'high',dynamicResolution:true});
  expect(parseDisplaySettings({dynamicResolution:false}).dynamicResolution).toBe(false);
@@ -28,10 +28,4 @@ test('display settings default to uncapped rendering and subtitles on and the ra
  // Subtitles off and the Radar Mode (the PC's and the mobile ports' options) are kept.
  expect(parseDisplaySettings({subtitles:false})).toMatchObject({subtitles:false});
  expect(parseDisplaySettings({radarMode:'blips'}).radarMode).toBe('blips');expect(parseDisplaySettings({radarMode:'off'}).radarMode).toBe('off');
-});
-test('the old saved 30 fps default migrates once to uncapped rendering',()=>{
- const old={frameLimiter:true,subtitles:true,radarMode:'map' as const,resolution:'high' as const,dynamicResolution:true};
- expect(migrateDisplaySettings(old,false,true)).toEqual({...old,frameLimiter:false});
- expect(migrateDisplaySettings(old,true,true)).toBe(old);
- expect(migrateDisplaySettings(old,false,false)).toBe(old);
 });

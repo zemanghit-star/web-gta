@@ -1,3 +1,5 @@
+import {TouchSprintJump} from './touchSprintJump';
+import {TouchBikeBalance} from './touchBikeBalance';
 import {fitTouchRows,type TouchBox} from './touchRows';
 import type {Input} from './Input';
 import {gyroLook} from './gyroAim';
@@ -89,6 +91,7 @@ export function showHelpIcons(box:HTMLElement,text:string,named:readonly string[
 export type TouchMode='foot'|'scope'|'swim'|'vehicle'|'aircraft'|'cutscene';
 /** The layouts the buttons are adjusted in: on foot's serves the scope and the water, whose buttons share its slots. */
 type LayoutGroup='foot'|'vehicle'|'aircraft';
+const entryLabel=(mode?:TouchMode)=>mode==='vehicle'||mode==='aircraft'?'Exit':'Enter';
 const layoutGroup=(mode:TouchMode):LayoutGroup=>mode==='vehicle'||mode==='aircraft'?mode:'foot';
 /** The round widgets' sizes, by the names the port's layout files give them: CTouchInterface reads SCALE_SMALL as 17,
  * SCALE_MEDIUM 24, SCALE_LARGE 29 and SCALE_LARGER 32, half a widget's width on its 640-wide screen. A button keeps
@@ -333,6 +336,8 @@ export class TouchControls {
  private stickTravel=56;
  private stickKnob=document.createElement('div');
  private stickPointer?:number;private stickOrigin={x:0,y:0};
+ private skydiving=false;
+ private chuteTap?:{id:number;at:number;x:number;y:number;released:boolean};
  private lookPointer?:number;private lookLast={x:0,y:0};
  /** Through a scope, the two fingers on the look side pinching the zoom, and how far apart they were last. */
  private pinch?:{a:number;b:number;spread:number};private lookFingers=new Map<number,{x:number;y:number}>();
@@ -376,6 +381,9 @@ export class TouchControls {
     // During the chase Fire keeps the gun input only. Left Ctrl on the
     // driving pad also presses L1, which belongs to Grab on touch.
     const code=this.grabOffered&&spec.className==='fire'?'ControlRight':spec.code;
+    if(this.offered.has('lean'))this.bikeBalance.press(code,e.timeStamp);
+    if(code==='ShiftLeft'&&e.pointerType==='touch'&&!this.element.hidden&&!button.hidden&&!this.keyboard&&!button.classList.contains('on')&&
+       (this.mode==='foot'||this.mode==='swim'))this.sprintJump.press(e.pointerId,e.timeStamp);
     this.holdButton(e.pointerId,button,code,e.timeStamp);},options);
    if(spec.slide)button.addEventListener('pointermove',e=>{if(!this.editing)this.slide(e);},options);
    if(spec.looksIn){const last=new Map<number,{x:number;y:number}>();
@@ -535,17 +543,34 @@ export class TouchControls {
   const spread=(a:number,b:number)=>{const p=this.lookFingers.get(a),q=this.lookFingers.get(b);return p&&q?Math.hypot(p.x-q.x,p.y-q.y):0;};
   look.addEventListener('pointerdown',e=>{
    if(e.pointerType==='mouse'&&mouseSurface())return;
+   // Android PLAYER_PARACHUTE +2212 and PARACHUTE +2440 read a
+   // double tap in the look region as another way to open the canopy.
+   if(this.skydiving&&this.mode==='foot'&&e.pointerType==='touch'&&this.lookPointer===undefined){
+    const first=this.chuteTap;
+    if(first?.released&&e.timeStamp-first.at<=330){
+     this.chuteTap=undefined;
+     if(!input.heldBy('ControlLeft','touch')){input.hold('ControlLeft');input.releaseAfterFrame('ControlLeft','touch',look);}
+    }else this.chuteTap={id:e.pointerId,at:e.timeStamp,x:e.clientX,y:e.clientY,released:false};
+   }
    if(this.lookPointer===undefined){e.preventDefault();capture(look,e.pointerId);this.lookPointer=e.pointerId;this.lookLast={x:e.clientX,y:e.clientY};this.lookFingers.set(e.pointerId,{x:e.clientX,y:e.clientY});}
    else if(this.mode==='scope'&&!this.pinch&&e.pointerId!==this.lookPointer){e.preventDefault();capture(look,e.pointerId);this.lookFingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     this.pinch={a:this.lookPointer,b:e.pointerId,spread:spread(this.lookPointer,e.pointerId)};}},options);
   look.addEventListener('pointermove',e=>{if(!this.lookFingers.has(e.pointerId))return;this.lookFingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+   const tap=this.chuteTap;
+   if(tap&&!tap.released&&tap.id===e.pointerId&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>12)this.chuteTap=undefined;
    const pinch=this.pinch;
    // Out of the scope mid-pinch, the first finger looks on from where it is.
    if(pinch&&this.mode!=='scope'){this.pinch=undefined;const at=this.lookFingers.get(pinch.a);if(at)this.lookLast={...at};return;}
    if(pinch){if(e.pointerId!==pinch.a&&e.pointerId!==pinch.b)return;const now=spread(pinch.a,pinch.b);
     if(now>0&&pinch.spread>0){input.pinch*=now/pinch.spread;input.touches++;}pinch.spread=now;return;}
    if(e.pointerId!==this.lookPointer)return;input.lookX+=(e.clientX-this.lookLast.x)*LOOK_GAIN*this.settings.lookSpeed;input.lookY+=(e.clientY-this.lookLast.y)*LOOK_GAIN*this.settings.lookSpeed;this.lookLast={x:e.clientX,y:e.clientY};input.touches++;},options);
-  const lookUp=(e:PointerEvent)=>{this.lookFingers.delete(e.pointerId);const pinch=this.pinch;
+  const lookUp=(e:PointerEvent)=>{
+   const tap=this.chuteTap;
+   if(tap?.id===e.pointerId&&!tap.released){
+    if(e.type==='pointerup')tap.released=true;
+    else this.chuteTap=undefined;
+   }
+   this.lookFingers.delete(e.pointerId);const pinch=this.pinch;
    if(pinch&&(e.pointerId===pinch.a||e.pointerId===pinch.b)){this.pinch=undefined;const other=e.pointerId===pinch.a?pinch.b:pinch.a,at=this.lookFingers.get(other);
     this.lookPointer=at?other:undefined;if(at)this.lookLast={...at};}
    else if(e.pointerId===this.lookPointer)this.lookPointer=undefined;};
@@ -586,13 +611,17 @@ export class TouchControls {
  // Arrow steering leaves the left thumb area above the arrows free for
  // vertical weight shifts. Never let that drag take over the steering axis.
  private leanOnly=false;
+ readonly bikeBalance=new TouchBikeBalance();
+ readonly sprintJump=new TouchSprintJump();
  private moveStick(x:number,y:number){
   let dx=this.leanOnly?0:x-this.stickOrigin.x,dy=y-this.stickOrigin.y;const length=Math.hypot(dx,dy);
   const travel=this.stickTravel;
   if(length>travel){dx*=travel/length;dy*=travel/length;}
   this.stickKnob.style.transform=`translate(${dx}px,${dy}px)`;
   if(this.leanOnly){this.input.bicycleLean=Math.abs(dy/travel)>.12?-dy/travel:0;return;}
-  const stick={x:dx/travel,y:-dy/travel};this.input.stick=stick;this.input.stickFromPad=false;
+  const previous=this.input.stick,stick={x:dx/travel,y:-dy/travel};
+  this.input.stick=previous?.bikeLean&&Math.abs(stick.y)>.12&&previous.y*stick.y>0?{...stick,bikeLean:true}:stick;
+  this.input.stickFromPad=false;
   // A light push walks (the PC's walk key); past half way CJ runs.
   if(Math.hypot(stick.x,stick.y)<.55)this.input.hold('AltLeft');else this.input.release('AltLeft');
  }
@@ -602,10 +631,19 @@ export class TouchControls {
  private releaseButton(id:number,completed:boolean,at?:number){
   const held=this.held.get(id);if(!held)return;
   this.held.delete(id);
+  this.sprintJump.release(id,completed);
   let codeHeld=this.latched.has(held.code),elementHeld=false;
   for(const other of this.held.values()){
    if(other.code===held.code)codeHeld=true;
    if(other.element===held.element)elementHeld=true;
+  }
+  if(!codeHeld)this.bikeBalance.release(held.code,completed);
+  // CBike reads weight and pedals separately (Android 0x6bb8d4, 0x6bb934).
+  // Releasing Brake during a stoppie must not turn a held forward lean
+  // into full throttle. A fresh drag or returning to centre ends the lean.
+  if(!codeHeld&&completed&&(held.code==='KeyS'||held.code==='KeyW')&&this.offered.has('lean')&&this.stickPointer!==undefined){
+   const stick=this.input.stick;
+   if(stick&&!this.input.stickFromPad&&Math.abs(stick.y)>.12)stick.bikeLean=true;
   }
   if(!codeHeld){if(completed)this.input.releaseAfterFrame(held.code,'touch',held.element,at);else this.input.cancel(held.code,'touch',at);}
   if(!elementHeld)held.element.classList.remove('on');
@@ -618,16 +656,31 @@ export class TouchControls {
  }
  /** On foot, through a scope, swimming, at the wheel, flying or watching a scene: the other modes' buttons are hidden,
   * and a latched aim is let go anywhere it cannot aim. */
- setMode(mode:TouchMode){
+ setSkydiving(active:boolean){
+  this.skydiving=active;
+  if(!active)this.chuteTap=undefined;
+ }
+ // The Vortex uses car pedals, but CPad::GetSteeringMode (0x49c7a0)
+ // always chooses the two-axis steering widget for plane subtypes.
+ private hovercraft=false;
+ private train=false;
+ private get steering(){
+  if(!this.editing&&this.train)return 'none';
+  return this.hovercraft&&!this.editing?'stick':this.settings.steering;
+ }
+ setMode(mode:TouchMode,hovercraft=false,train=false){
+  const changed=this.hovercraft!==hovercraft||this.train!==train;
+  this.hovercraft=hovercraft;this.train=train;
   // Adjusting the layout, the game's mode waits until Done.
   if(this.editing){this.editing.mode=mode;return;}
-  if(mode===this.mode)return;
+  if(mode===this.mode&&!changed)return;
+  if(this.mode!==mode)this.sprintJump.reset();
   this.mode=mode;this.element.dataset.mode=mode;
   const entry=this.buttons.find(({spec})=>spec.className==='enter');
-  entry?.element.setAttribute('aria-label',mode==='vehicle'||mode==='aircraft'?'Exit':'Enter');
+  entry?.element.setAttribute('aria-label',entryLabel(mode));
   if(mode!=='foot'&&mode!=='scope')this.cancelWeaponPress();
   if(mode==='cutscene'){this.releaseStick();this.releaseLook();}
-  else if(mode==='vehicle'&&this.settings.steering==='arrows')this.releaseStick();
+  else if(changed||mode==='vehicle'&&this.steering==='arrows')this.releaseStick();
   this.showButtons();this.steer();this.place();
   // A cutscene's camera is the script's, and a scope's is the weapon's own.
   this.cameraButton.hidden=mode==='cutscene'||mode==='scope';
@@ -701,9 +754,13 @@ export class TouchControls {
  }
  /** The enter widget's art (its class's update, arm64 0x1004afd8c): the vehicle beside or under the player, or the
   * jetpack to take off (enterWidgetArt). */
- setEnterArt(art:TouchWidgetArt,vehicleName?:string,carry?:'Pick up'|'Put down'|'Load'){
+ setEnterArt(art:TouchWidgetArt,vehicleName?:string,action?:'Pick up'|'Put down'|'Load'|'Exit crane'){
   const button=this.buttons.find(b=>b.spec.className==='enter')?.element;
   if(!button)return;
+  // A crane keeps foot controls while the same input changes to dismount.
+  const carry=action==='Exit crane'?undefined:action;
+  const label=action==='Exit crane'?action:entryLabel(this.mode);
+  if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label);
   // Two cars can use identical art. Keep the action name stable and identify the selected vehicle separately.
   if(button.dataset.carry!==carry){
    if(carry)button.dataset.carry=carry;
@@ -726,29 +783,35 @@ export class TouchControls {
  setOffered(classNames:Iterable<string>){
   const next=new Set(classNames);
   if(next.size===this.offered.size&&[...next].every(c=>this.offered.has(c)))return;
+  if(!next.has('lean')){
+   this.bikeBalance.reset();
+   if(this.input.stick?.bikeLean)delete this.input.stick.bikeLean;
+  }
   const swapped=next.has('hydraulics')!==this.offered.has('hydraulics');
   this.offered=next;this.showButtons();if(swapped)this.place();
  }
  private grabOffered=false;
  private courseChoice=false;
  private showButtons(){
+  this.element.dataset.steering=this.steering;
   const mode=this.mode??'foot';
   const activity=mode==='vehicle'||this.element.dataset.activity==='casino'?this.element.dataset.activity:undefined;
   const scriptButtons=!!activity||this.element.dataset.menu==='on'||this.element.dataset.rhythm==='on';
+  if(scriptButtons||this.editing)this.sprintJump.reset();
   const coach=mode==='vehicle'&&!this.editing&&this.coach;
-  // A passenger aims with a swipe. The driver's stick must not intercept the left thumb.
-  const hideStick=mode==='vehicle'&&!this.editing&&this.passenger;
+  // Passengers and drivers on rails have no steering axis. Keep the train's pedals.
+  const hideStick=mode==='vehicle'&&!this.editing&&(this.passenger||this.train);
   if(hideStick!==this.stickZone.hidden){
    if(hideStick)this.releaseStick();
    this.stickZone.hidden=hideStick;
   }
-  const hideChoice=mode!=='vehicle'||this.passenger||scriptButtons||this.settings.steeringChosen||!!this.editing;
+  const hideChoice=mode!=='vehicle'||this.hovercraft||hideStick||scriptButtons||this.settings.steeringChosen||!!this.editing;
   if(this.steeringPopup.hidden!==hideChoice){
    this.steeringPopup.hidden=hideChoice;
    this.steeringPress=undefined;
    this.steeringRequest++;
   }
-  const leanOnly=mode==='vehicle'&&!this.passenger&&!scriptButtons&&this.offered.has('hop')&&this.settings.steering==='arrows';
+  const leanOnly=mode==='vehicle'&&!this.passenger&&!scriptButtons&&(this.offered.has('hop')||this.offered.has('lean'))&&this.steering==='arrows';
   if(leanOnly!==this.leanOnly){
    this.releaseStick();
    this.leanOnly=leanOnly;
@@ -761,7 +824,7 @@ export class TouchControls {
    const hidden=activity==='wager'?!['Jump','Fire','Sprint','Pause'].includes(spec.label):
     activity==='lowrider'?!['enter','hydraulics','pause'].includes(spec.className):
     scriptButtons||(spec.className==='next-station'?coach!=='next':!!coach&&spec.className!=='enter')||
-    (spec.modes?!spec.modes.includes(mode):mode==='cutscene')||!!spec.contextual&&!this.offered.has(spec.className)||!!spec.steering&&spec.steering!==this.settings.steering||!!spec.driver&&this.passenger||!!spec.givesWayTo&&this.offered.has(spec.givesWayTo);
+    (spec.modes?!spec.modes.includes(mode):mode==='cutscene')||!!spec.contextual&&!this.offered.has(spec.className)||!!spec.steering&&spec.steering!==this.steering||!!spec.driver&&this.passenger||!!spec.givesWayTo&&this.offered.has(spec.givesWayTo);
    if(element.hidden===hidden)continue;element.hidden=hidden;
    if(hidden){
     if(spec.carGun)this.cancelSticks.get(element)?.();
@@ -805,14 +868,14 @@ export class TouchControls {
  }
  /** The settings now in force: the button size, and tilt steering on or off. */
  apply(settings:TouchSettings){
-  this.settings=settings;this.element.dataset.steering=settings.steering;
-  if(this.mode==='vehicle'&&settings.steering==='arrows')this.releaseStick();
+  this.settings=settings;
+  if(this.mode==='vehicle'&&this.steering==='arrows')this.releaseStick();
   document.documentElement.style.setProperty('--touch-scale',String(settings.buttonScale));
   this.showButtons();this.steer();this.place();
  }
  /** Feeds the tilt to the input while it steers: in a car, on a bike or in a boat with tilt steering chosen. */
  private steer(sample?:DeviceOrientationEvent){
-  if(this.settings.steering!=='tilt'||this.mode!=='vehicle'||this.passenger||this.element.hidden||
+  if(this.steering!=='tilt'||this.mode!=='vehicle'||this.passenger||this.element.hidden||
      this.keyboard||this.editing||this.element.dataset.activity||this.element.dataset.menu==='on'||this.element.dataset.rhythm==='on'){
    this.input.tilt=undefined;return;
   }
@@ -840,13 +903,14 @@ export class TouchControls {
   this.steer();
   if(!visible){this.releaseButtonsAndStick();this.releaseLook();}
  }
- private releaseLook(){this.lookPointer=this.pinch=undefined;this.lookFingers.clear();}
+ private releaseLook(){this.chuteTap=undefined;this.lookPointer=this.pinch=undefined;this.lookFingers.clear();}
  private releaseStick(){
   this.input.bicycleLean=0;this.stickPointer=undefined;this.stickBase.hidden=true;this.stickKnob.style.transform='';
   if(!this.input.stickFromPad)this.input.stick=undefined;
   this.input.cancel('AltLeft');
  }
  private releaseButtonsAndStick(){
+  this.sprintJump.reset();this.bikeBalance.reset();
   this.steeringPress=undefined;this.input.tilt=undefined;
   this.input.cancelTouchTaps();
   for(const cancel of this.cancelSticks.values())cancel();
@@ -917,7 +981,7 @@ export class TouchControls {
   const editing=this.editing;if(!editing)return;
   this.editing=undefined;this.element.classList.remove('editing');this.adjustBar.hidden=true;this.element.hidden=true;
   for(const {element} of this.buttons)element.classList.remove('on','selected');
-  this.mode=undefined;this.setMode(editing.mode);
+  this.mode=undefined;this.setMode(editing.mode,this.hovercraft,this.train);
   if(keep){const next={...this.settings,layout:editing.layout};this.apply(next);this.changeSettings(next);}else this.place();
   editing.done();
  }

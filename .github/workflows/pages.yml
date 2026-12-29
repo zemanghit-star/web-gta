@@ -1,3 +1,4 @@
+# Build and deploy the production GitHub Pages artifact.
 name: Deploy GitHub Pages
 
 on:

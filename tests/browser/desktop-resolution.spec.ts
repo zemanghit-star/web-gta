@@ -25,7 +25,7 @@ test('a desktop falling behind draws fewer pixels, and its Display setting takes
  const adaptive=page.locator('#display-dynamic-resolution');
  await expect(adaptive).toBeChecked();await adaptive.uncheck();
  await expect.poll(ratio).toBe(1);
- expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('grove-display-v1')!))).toMatchObject({dynamicResolution:false,frameLimiter:false});
+ expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('grove-display-v1')!))).toMatchObject({dynamicResolution:false,frameLimiter:true});
 });
 
 test.describe('a dense desktop screen',()=>{
